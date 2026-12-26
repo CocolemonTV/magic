@@ -109,7 +109,8 @@ static M_COLD void m_trap(MStr why, MAt at) {
     m_out(stderr, why, false);
     fprintf(stderr, "\n  at %s:%d\n", at.file, at.line);
     funlockfile(stderr);
-    exit(70);
+    fflush(NULL);
+    _exit(70);   // not exit: a stopped program has not given its memory back, and Linux would call that a leak
 }
 
 #define M_TRAP(s, at) m_trap(M_STR(s), at)
