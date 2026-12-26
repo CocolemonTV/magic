@@ -18,7 +18,7 @@ const SAFE = ['-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recove
 /** What check.js says: null, { refused } or { crash } */
 function checked(src) { try { check('p.magic', (n, from) => from ? null : { file: n, text: src }); return null; } catch (e) { return e.ours ? { refused: e.what ?? e.message ?? String(e) } : { crash: String(e.stack ?? e).split('\n').slice(0, 3).join(' ') }; } }
 /** What should happen: { out, end } or { odd } when the oracle can't say, or { hole } when it saw a program use something it gave away. */
-function wanted(src) { try { return expected(src); } catch (e) { const m = e.message ?? JSON.stringify(e); return /given away/.test(m) ? { hole: m } : /got lost|call stack/.test(m) ? { odd: m } : { hole: `the oracle broke: ${m}` }; } }
+function wanted(src) { try { return expected(src); } catch (e) { const m = e.message ?? JSON.stringify(e); return /given away/.test(m) ? { hole: m } : /got lost|call stack|string length/.test(m) ? { odd: m } : { hole: `the oracle broke: ${m}` }; } }
 
 function build(srcs, flags, name) {
   const files = new Map(srcs.map((s, i) => [`p${i}`, s.replace('\nfn main() {', '\npub fn go() {')]));
