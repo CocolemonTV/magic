@@ -1,0 +1,238 @@
+// Positions are local to a file. Lines and columns start at one.
+pub struct Pos {
+    line: Int
+    col: Int
+    len: Int = 1
+}
+
+pub struct Comment {
+    line: Int
+    text: Str
+    own: Bool
+}
+
+pub struct File {
+    file: Str
+    items: List[Item] = []
+    exprs: List[Expression] = []
+    comments: List[Comment] = []
+
+    pub fn add(mut self, at: Pos, take kind: ExprKind) -> Expr {
+        let id = self.exprs.len()
+        self.exprs.push(Expression(at: at, kind: take kind))
+        return Expr(id: id)
+    }
+}
+
+pub enum Item {
+    Use(at: Pos, name: Str)
+    Fn(def: Function)
+    Extern(at: Pos, name: Str, params: List[Param], ret: Type?)
+    Struct(def: Definition, fields: List[Field])
+    Enum(def: Definition, variants: List[Variant])
+    Const(at: Pos, name: Str, public: Bool, type: Type?, value: Expr)
+    Test(at: Pos, name: Str, body: List[Stmt])
+}
+
+pub struct Definition {
+    at: Pos
+    name: Str
+    public: Bool
+    generics: List[Str]
+    fns: List[Function]
+    doc: Str
+}
+
+pub struct Field {
+    at: Pos
+    name: Str
+    type: Type
+    value: Expr? = none
+}
+
+pub struct Variant {
+    at: Pos
+    name: Str
+    fields: List[Field]
+}
+
+pub struct Function {
+    at: Pos
+    name: Str
+    public: Bool
+    generics: List[Str]
+    params: List[Param]
+    receiver: Mode?
+    ret: Type?
+    err: Type?
+    code: Body
+    doc: Str
+}
+
+pub enum Body {
+    Block(stmts: List[Stmt])
+    Short(value: Expr)
+}
+
+pub enum Mode {
+    Read
+    Mut
+    Take
+}
+
+pub struct Param {
+    at: Pos
+    name: Str
+    mode: Mode
+    type: Type
+}
+
+pub struct ParamType {
+    mode: Mode
+    type: Type
+}
+
+pub struct Type {
+    at: Pos
+    kind: TypeKind
+}
+
+pub enum TypeKind {
+    Name(module: Str?, name: Str, args: List[Type])
+    Opt(of: Type)
+    Fn(params: List[ParamType], ret: Type?, err: Type?)
+    Unit
+}
+
+pub struct Stmt {
+    at: Pos
+    kind: StmtKind
+}
+
+pub enum StmtKind {
+    Let(name: Str, mutable: Bool, type: Type?, value: Expr)
+    Drop(value: Expr)
+    Set(op: Str, place: Expr, value: Expr)
+    Do(value: Expr)
+    If(branch: Branch)
+    While(test: Condition, body: List[Stmt])
+    For(names: List[Binding], over: Expr, body: List[Stmt])
+    Return(value: Expr?)
+    Fail(value: Expr)
+    Break
+    Continue
+    Assert(cond: Expr, source: Str)
+    Together(parts: List[Task])
+    Wild(body: List[Stmt])
+}
+
+pub struct Condition {
+    name: Str?
+    cond: Expr
+}
+
+pub struct Branch {
+    test: Condition
+    yes: List[Stmt]
+    no: List[Stmt]?
+}
+
+pub struct Binding {
+    name: Str
+    mutable: Bool
+}
+
+pub struct Task {
+    at: Pos
+    name: Str?
+    call: Expr
+}
+
+// A long chain of operators must not need a recursive copy or drop.
+// Match on file.exprs[e.id].kind to borrow a node and its children.
+pub struct Expr {
+    id: Int
+}
+
+pub struct Expression {
+    at: Pos
+    kind: ExprKind
+}
+
+pub enum ExprKind {
+    // Even a valid Float can start life as an integer larger than U64.
+    Int(digits: Str)
+    Float(value: Float)
+    Byte(value: U8)
+    Bool(value: Bool)
+    None
+    Unit
+    Text(parts: List[Part])
+    Name(name: Str)
+    Dot(of: Expr, name: Str)
+    Variant(name: Str)
+    Index(of: Expr, args: List[Expr])
+    Slice(of: Expr, from: Expr?, to: Expr?, closed: Bool)
+    Call(of: Expr, args: List[Arg])
+    Mut(of: Expr)
+    Take(of: Expr)
+    Try(of: Expr)
+    Un(op: Str, of: Expr)
+    Bin(op: Str, left: Expr, right: Expr)
+    Else(of: Expr, name: Str?, body: List[Stmt])
+    IfVal(branch: Branch)
+    Match(on: Expr, arms: List[Arm])
+    Range(from: Expr, to: Expr, closed: Bool)
+    List(items: List[Expr])
+    MapLit(items: List[Entry])
+    TypeRef(type: Type)
+    Lambda(params: List[Str], body: Expr)
+}
+
+pub enum Part {
+    Text(value: Str)
+    Value(expr: Expr)
+}
+
+pub struct Arg {
+    name: Str?
+    value: Expr
+}
+
+pub struct Entry {
+    key: Expr
+    value: Expr
+}
+
+pub struct Arm {
+    at: Pos
+    pats: List[Pattern]
+    body: List[Stmt]
+}
+
+pub struct Pattern {
+    at: Pos
+    kind: PatKind
+}
+
+pub enum PatKind {
+    Variant(name: Str, binds: List[Str?]?)
+    None
+    Name(name: Str)
+    Any
+    Lit(value: Expr)
+    Range(from: Expr, to: Expr, closed: Bool)
+}
+
+test "adding a parent keeps each child in place" {
+    var file = File(file: "sample.magic")
+    let at = Pos(line: 1, col: 1)
+    let x = file.add(at, .Name("x"))
+    let y = file.add(at, .Take(x))
+    match file.exprs[y.id].kind {
+        .Take(child) => {
+            assert file.exprs[child.id].at == at
+        }
+        _ => trap("expected a take")
+    }
+}

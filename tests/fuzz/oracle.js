@@ -57,7 +57,7 @@ export function expected(src) {
     if (f.k === 'Index') { const fn = fns.get(f.of.name); return call(fn, pass(fn.params)); }
     if (f.k === 'TypeRef') { const t = types.get(f.type.name); return { name: f.type.name, f: t.fields.map(({ name }) => [name, value(n.args.find(a => a.name === name).value, env)]) }; }
     if (f.k === 'Variant' || f.of.k === 'TypeRef') return { name: f.name, f: variants.get(f.name).fields.map(({ name }, i) => [name, arg(i)]) };
-    const on = place(f.of.k === 'Take' ? f.of.of : f.of, env) ?? cell(value(f.of, env)); if (f.of.k === 'Take') value(f.of, env);
+    const on = place(f.of, env) ?? cell(value(f.of, env));
     const o = on.get(), own = types.get(o?.name)?.fns?.find(m => m.name === f.name) ?? [...types.values()].find(t => t.variants?.some(v => v.name === o?.name))?.fns.find(m => m.name === f.name); if (own) return call(own, pass(own.params), on);
     return method(f.name, on, n.args.map(a => value(a.value, env)));
   }

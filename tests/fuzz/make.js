@@ -1,4 +1,5 @@
 // Writes random Magic programs that follow the rules of SPEC.md, so check.js must accept them and the oracle can say what they print.
+// With `naughty` it breaks a rule or two somewhere: check.js has to refuse those, or the rule wasn't needed there.
 // The same seed always writes the same program. Types are plain strings: 'Int', 'Str', 'List[Pair]', 'Map[Str, Int]', 'Pair?'.
 
 const HEAD = `enum Oops {
@@ -106,28 +107,28 @@ const list = t => t.startsWith('List['), map = t => t.startsWith('Map['), opt = 
 const inner = t => opt(t) ? t.slice(0, -1) : list(t) ? t.slice(5, -1) : t.slice(9, -1);
 const copies = t => !t.includes('Guard'), plain = t => t === 'Int' || t === 'Bool';
 
-export function make(seed) {
-  let s = Math.imul(seed + 1, 0x9e3779b1) >>> 0;
+export function make(seed, naughty = 0) {
+  let s = Math.imul(seed + 1 + naughty * 7919, 0x9e3779b1) >>> 0;
   const rnd = () => { s = s + 0x6d2b79f5 >>> 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
   const r = n => Math.floor(rnd() * n), one = a => a[r(a.length)], chance = p => rnd() < p;
-  const fns = [...HELPERS]; let out = [], vars, used, loop, lost, budget, serial = 0, ids = 0, now, quiet = false, tab;
+  const fns = [...HELPERS]; let slips = naughty ? 1 + r(2) : 0, out = [], vars, used, loop, lost, budget, serial = 0, ids = 0, now, quiet = false, tab;
   const name = p => p + ++serial, line = x => out.push('    '.repeat(tab) + x);
 
   // ---- places: names for something that already lives somewhere
-  function places(t, want) {
+  function places(t, want, wrong) {
     const found = [];
     for (const v of vars) {
-      if (v.gone || used.get(v.name) === 'mut') continue; if (want === 'mut' && (v.kind !== 'var' || v.frozen || used.has(v.name))) continue; if (want === 'take' && (v.kind === 'look' || v.param || v.frozen || used.has(v.name) || v.loop !== loop)) continue;
+      const ok = !(v.gone || used.get(v.name) === 'mut' || want === 'mut' && (v.kind !== 'var' || v.frozen || used.has(v.name)) || want === 'take' && (v.kind === 'look' || v.param || v.frozen || used.has(v.name) || v.loop !== loop)); if (ok === !!wrong && !(wrong && v.t === 'Guard')) continue;
       const walk = (path, pt, deep) => {
         if (pt === t) found.push({ v, path, deep }); if (deep === 2) return;
-        if (FIELDS[pt] && !(want === 'take' && pt === 'Guard')) for (const f in FIELDS[pt]) if (!(want === 'mut' && pt === 'Guard' && f === 'id')) walk(`${path}.${f}`, FIELDS[pt][f], deep + 1);
+        if (FIELDS[pt] && !(want === 'take' && pt === 'Guard' && !wrong)) for (const f in FIELDS[pt]) if (!(want === 'mut' && pt === 'Guard' && f === 'id')) walk(`${path}.${f}`, FIELDS[pt][f], deep + 1);
         if (want !== 'take' && list(pt) && chance(0.06)) walk(`${path}[${r(2)}]`, inner(pt), deep + 1);
       };
       walk(v.name, v.t, 0);
     } return found;
   }
   function place(t, want) {
-    const p = one(places(t, want)); if (!p) return null; 
+    const slip = slips && !plain(t) && chance(0.12) && one(places(t, want, true)); if (slip) slips--; const p = slip || one(places(t, want)); if (!p) return null; 
     if (want === 'take') { p.v.gone = true; used.set(p.v.name, 'mut'); } else used.set(p.v.name, want === 'mut' ? 'mut' : used.get(p.v.name) ?? 'look'); return p.path;
   }
 
@@ -159,7 +160,7 @@ export function make(seed) {
     return `${t}(${Object.entries(FIELDS[t]).map(([f, ft]) => `${f}: ${fresh(ft, d + 1)}`).join(', ')})`;
   }
   function fresh(t, d = 0) {
-    if (plain(t)) return view(t, d); const n = r(12);
+    if (plain(t)) return view(t, d); const n = r(12); if (slips && chance(0.02)) { const p = place(t); if (p) { slips--; return p; } }
     if (n < 4) { const p = place(t, 'take'); if (p) return `take ${p}`; } if (n < 7 && copies(t)) { const p = place(t); if (p) return `${p}.copy()`; } if (n === 7 && d < 3) { const c = call(t, d); if (c) return c; }
     if (t === 'Str' && d < 3) { if (n === 8) return `"${one(['<', ''])}{${view(one(['Str', 'Int', 'Pair', 'List[Str]', 'Tree', 'Map[Str, Int]', 'Str?']), d + 1)}}-{${view('Str', d + 1)}}"`.replace(/\{("[^"]*")\}/g, (_, w) => w.slice(1, -1)).replaceAll('{none}', 'none'); if (n === 9) return `${view('Str', d + 1)} + ${view('Str', d + 1)}`; if (n === 10) { const p = place('Pair'); if (p) return `${p}.label()`; } }
     if (d < 2 && n === 11 && !opt(t)) return choice(t, d); return bare(t, d);
@@ -193,7 +194,7 @@ export function make(seed) {
   function statement() {
     budget--; used = new Map(); const n = r(30), deep = tab > 4, body = () => 1 + r(3);
     if (n < 6) { const t = one(TYPES), e = fresh(t), kind = chance(0.7) ? 'var' : 'let', v = add(t, kind); line(`${kind} ${v.name}${typed(t, e)} = ${e}`); return; }
-    if (n < 8) { const v = one(vars.filter(v => v.kind === 'var' && !v.frozen && v.t !== 'Bool')); if (!v) return; const was = v.gone, e = (v.gone = true, fresh(v.t)); v.gone = was; line(`${v.name} = ${e}`); v.gone = false; return; }
+    if (n < 8) { const v = one(vars.filter(v => v.kind === 'var' && (!v.frozen || slips && chance(0.3)) && v.t !== 'Bool')); if (!v) return; const was = v.gone, e = (v.gone = true, fresh(v.t)); v.gone = was; line(`${v.name} = ${e}`); v.gone = false; return; }
     if (n === 8) { const old = one(vars.filter(v => v.kind === 'var' && !v.frozen && !v.gone && !v.param && !plain(v.t))); if (!old) return; const v = add(old.t, 'var'); line(`var ${v.name} = take ${old.name}`); used.set(old.name, 'mut'); const e = fresh(old.t); line(`${old.name} = ${e}`); return; }
     if (n === 9) { const p = place('Str', 'mut'); if (p) line(`${p} += ${view('Str')}`); return; }
     if (n === 10) { const p = place('Int', 'mut'); if (p) line(`${p} = ${int()}`); return; }

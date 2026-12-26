@@ -1,0 +1,55 @@
+use ast
+
+pub struct Error {
+    file: Str
+    at: ast.Pos
+    message: Str
+    fix: Str
+}
+
+pub fn oops(file: Str, at: ast.Pos, what: Str, fix: Str) -> Error {
+    return Error(file: file.copy(), at: at, message: what.copy(), fix: fix.copy())
+}
+
+// The bootstrap compiler measures columns in UTF-16, even inside comments.
+pub fn width(s: Str) -> Int {
+    var n = 0
+    for b in s {
+        if b < 128 or b >= 192 {
+            n += 1
+        }
+        if b >= 240 {
+            n += 1
+        }
+    }
+    return n
+}
+
+pub fn render(e: Error, sources: Map[Str, Str]) -> Str {
+    return report(e, sources.get(e.file) else "")
+}
+
+pub fn report(e: Error, source: Str) -> Str {
+    let n = e.at.line
+    let col = e.at.col
+    let lines = source.split("\n")
+    var line = ""
+    if let s = lines.get(n - 1) {
+        line = s.replace("\t", " ")
+    }
+    let count = max(1, min(e.at.len, width(line) - col + 1))
+    let pad = " ".repeat("{n}".len())
+    let underline = " ".repeat(col - 1) + "^".repeat(count)
+    var out = "{e.file}:{n}:{col}\n  {n} | {line}\n  {pad} | {underline}\n{e.message}"
+    if not e.fix.is_empty() {
+        out += "\n{e.fix}"
+    }
+    return out
+}
+
+test "clip the underline to the line but always show a caret" {
+    let at = ast.Pos(line: 2, col: 2, len: 9)
+    let e = oops("a", at, "why", "how")
+    assert render(e, ["a": "\n\t🍋"]) == "a:2:2\n  2 |  🍋\n    |  ^^\nwhy\nhow"
+    assert report(e, "") == "a:2:2\n  2 | \n    |  ^\nwhy\nhow"
+}

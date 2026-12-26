@@ -1,0 +1,722 @@
+// Write the tree in boot/CONTRACT.md order where possible. A long chain
+// writes its left child last so we can visit it without recursion.
+use ast
+use parse
+use fmt
+use errors
+use json
+
+fn quote(s: Str) -> Str = json.write(json.Value.String(s.copy()))
+
+struct Writer {
+    out: Str = ""
+    file: Str
+
+    fn position(mut self, at: ast.Pos) {
+        self.out += "\"file\":"
+        self.out.push(self.file)
+        self.out += ",\"line\":{at.line},\"col\":{at.col},\"len\":{at.len}"
+    }
+
+    fn node(mut self, kind: Str, at: ast.Pos) {
+        self.out += "{{\"k\":\"{kind}\","
+        self.position(at)
+    }
+
+    fn key(mut self, key: Str) {
+        if self.out[self.out.len() - 1] != '{' {
+            self.out += ","
+        }
+        self.out += "\"{key}\":"
+    }
+
+    fn at(mut self, pos: ast.Pos) {
+        self.key("at")
+        self.out += "{{"
+        self.position(pos)
+        self.out += "}}"
+    }
+
+    fn field(mut self, key: Str, value: Str) {
+        self.key(key)
+        self.out += quote(value)
+    }
+
+    fn maybe(mut self, key: Str, value: Str?) {
+        self.key(key)
+        if let s = value {
+            self.out += quote(s)
+        } else {
+            self.out += "null"
+        }
+    }
+
+    fn flag(mut self, key: Str, value: Bool) {
+        self.key(key)
+        self.out += "{value}"
+    }
+
+    fn mode(mut self, key: Str, m: ast.Mode) {
+        match m {
+            .Read => self.field(key, "read")
+            .Mut => self.field(key, "mut")
+            .Take => self.field(key, "take")
+        }
+    }
+
+    fn list(mut self, key: Str) {
+        self.key(key)
+        self.out += "["
+    }
+
+    fn comma(mut self, index: Int) {
+        if index > 0 {
+            self.out += ","
+        }
+    }
+
+    fn names(mut self, key: Str, list: List[Str]) {
+        self.list(key)
+        for i, name in list {
+            self.comma(i)
+            self.out += quote(name)
+        }
+        self.out += "]"
+    }
+
+    fn optional_type(mut self, key: Str, t: ast.Type?) {
+        self.key(key)
+        if let value = t {
+            self.type(value)
+        } else {
+            self.out += "null"
+        }
+    }
+
+    fn type(mut self, t: ast.Type) {
+        match t.kind {
+            .Unit => self.node("TUnit", t.at)
+            .Opt(of) => {
+                self.node("TOpt", t.at)
+                self.key("of")
+                self.type(of)
+            }
+            .Name(module, name, args) => {
+                self.node("TName", t.at)
+                self.maybe("mod", module)
+                self.field("name", name)
+                self.list("args")
+                for i, arg in args {
+                    self.comma(i)
+                    self.type(arg)
+                }
+                self.out += "]"
+            }
+            .Fn(params, ret, err) => {
+                self.node("TFn", t.at)
+                self.list("params")
+                for i, p in params {
+                    self.comma(i)
+                    self.out += "{{"
+                    self.mode("mode", p.mode)
+                    self.key("type")
+                    self.type(p.type)
+                    self.out += "}}"
+                }
+                self.out += "]"
+                self.optional_type("ret", ret)
+                self.optional_type("err", err)
+            }
+        }
+        self.out += "}}"
+    }
+
+    fn params(mut self, list: List[ast.Param]) {
+        self.list("params")
+        for i, p in list {
+            self.comma(i)
+            self.node("Param", p.at)
+            self.field("name", p.name)
+            self.mode("mode", p.mode)
+            self.key("type")
+            self.type(p.type)
+            self.out += "}}"
+        }
+        self.out += "]"
+    }
+
+    fn function(mut self, f: ast.File, def: ast.Function) {
+        self.node("Fn", def.at)
+        self.field("name", def.name)
+        self.flag("pub", def.public)
+        self.names("generics", def.generics)
+        self.params(def.params)
+        if let m = def.receiver {
+            self.mode("self", m)
+        } else {
+            self.maybe("self", none)
+        }
+        self.optional_type("ret", def.ret)
+        self.optional_type("err", def.err)
+        match def.code {
+            .Short(value) => {
+                self.maybe("body", none)
+                self.value(f, "short", value)
+            }
+            .Block(stmts) => {
+                self.block(f, "body", stmts)
+                self.maybe("short", none)
+            }
+        }
+        self.field("doc", def.doc)
+        self.out += "}}"
+    }
+
+    fn fields(mut self, f: ast.File, list: List[ast.Field], record: Bool) {
+        self.list("fields")
+        for i, field in list {
+            self.comma(i)
+            self.out += "{{"
+            self.field("name", field.name)
+            self.key("type")
+            self.type(field.type)
+            if record {
+                self.at(field.at)
+                self.optional(f, "value", field.value)
+            }
+            self.out += "}}"
+        }
+        self.out += "]"
+    }
+
+    fn definition(mut self, f: ast.File, k: Str, def: ast.Definition) {
+        self.node(k, def.at)
+        self.field("name", def.name)
+        self.flag("pub", def.public)
+        self.names("generics", def.generics)
+        self.field("doc", def.doc)
+        self.list("fns")
+        for i, method in def.fns {
+            self.comma(i)
+            self.function(f, method)
+        }
+        self.out += "]"
+    }
+
+    fn item(mut self, f: ast.File, it: ast.Item) {
+        match it {
+            .Use(at, name) => {
+                self.node("Use", at)
+                self.field("name", name)
+            }
+            .Fn(def) => {
+                self.function(f, def)
+                return
+            }
+            .Extern(at, name, args, ret) => {
+                self.node("Extern", at)
+                self.field("name", name)
+                self.params(args)
+                self.optional_type("ret", ret)
+            }
+            .Struct(def, members) => {
+                self.definition(f, "Struct", def)
+                self.fields(f, members, true)
+            }
+            .Enum(def, variants) => {
+                self.definition(f, "Enum", def)
+                self.list("variants")
+                for i, v in variants {
+                    self.comma(i)
+                    self.out += "{{"
+                    self.at(v.at)
+                    self.field("name", v.name)
+                    self.fields(f, v.fields, false)
+                    self.out += "}}"
+                }
+                self.out += "]"
+            }
+            .Const(at, name, public, ty, value) => {
+                self.node("Const", at)
+                self.field("name", name)
+                self.flag("pub", public)
+                self.optional_type("type", ty)
+                self.value(f, "value", value)
+            }
+            .Test(at, name, body) => {
+                self.node("Test", at)
+                self.field("name", name)
+                self.block(f, "body", body)
+            }
+        }
+        self.out += "}}"
+    }
+
+    fn block(mut self, f: ast.File, key: Str, body: List[ast.Stmt]) {
+        self.list(key)
+        for i, stmt in body {
+            self.comma(i)
+            self.statement(f, stmt)
+            self.out += "}}"
+        }
+        self.out += "]"
+    }
+
+    fn branch(mut self, f: ast.File, b: ast.Branch) {
+        self.maybe("let", b.test.name)
+        self.value(f, "cond", b.test.cond)
+        self.block(f, "then", b.yes)
+        if let no = b.no {
+            self.block(f, "else", no)
+        } else {
+            self.maybe("else", none)
+        }
+    }
+
+    fn statement(mut self, f: ast.File, stmt: ast.Stmt) {
+        let at = stmt.at
+        match stmt.kind {
+            .Let(name, mutable, ty, value) => {
+                self.node("Let", at)
+                self.field("name", name)
+                self.flag("mut", mutable)
+                self.optional_type("type", ty)
+                self.value(f, "value", value)
+            }
+            .Drop(value) => {
+                self.node("Drop", at)
+                self.value(f, "value", value)
+            }
+            .Set(op, place, value) => {
+                self.node("Set", at)
+                self.field("op", op)
+                self.value(f, "place", place)
+                self.value(f, "value", value)
+            }
+            .Do(value) => {
+                self.node("Do", at)
+                self.value(f, "value", value)
+            }
+            .If(b) => {
+                self.node("If", at)
+                self.branch(f, b)
+            }
+            .While(test, body) => {
+                self.node("While", at)
+                self.maybe("let", test.name)
+                self.value(f, "cond", test.cond)
+                self.block(f, "body", body)
+            }
+            .For(vars, over, body) => {
+                self.node("For", at)
+                self.list("names")
+                for i, v in vars {
+                    self.comma(i)
+                    self.out += "{{"
+                    self.field("name", v.name)
+                    self.flag("mut", v.mutable)
+                    self.out += "}}"
+                }
+                self.out += "]"
+                self.value(f, "over", over)
+                self.block(f, "body", body)
+            }
+            .Return(value) => {
+                self.node("Return", at)
+                self.optional(f, "value", value)
+            }
+            .Fail(value) => {
+                self.node("Fail", at)
+                self.value(f, "value", value)
+            }
+            .Break => self.node("Break", at)
+            .Continue => self.node("Continue", at)
+            .Assert(cond, source) => {
+                self.node("Assert", at)
+                self.value(f, "cond", cond)
+                self.field("text", source)
+            }
+            .Together(parts) => {
+                self.node("Together", at)
+                self.list("parts")
+                for i, part in parts {
+                    self.comma(i)
+                    self.out += "{{"
+                    self.at(part.at)
+                    self.maybe("name", part.name)
+                    self.value(f, "call", part.call)
+                    self.out += "}}"
+                }
+                self.out += "]"
+            }
+            .Wild(body) => {
+                self.node("Wild", at)
+                self.block(f, "body", body)
+            }
+        }
+    }
+
+    fn pattern(mut self, f: ast.File, pat: ast.Pattern) {
+        let at = pat.at
+        match pat.kind {
+            .Any => self.node("PAny", at)
+            .None => self.node("PNone", at)
+            .Name(name) => {
+                self.node("PName", at)
+                self.field("name", name)
+            }
+            .Variant(name, binds) => {
+                self.node("PVariant", at)
+                self.field("name", name)
+                if let list = binds {
+                    self.list("binds")
+                    for i, entry in list {
+                        self.comma(i)
+                        if let s = entry {
+                            self.out += quote(s)
+                        } else {
+                            self.out += "null"
+                        }
+                    }
+                    self.out += "]"
+                } else {
+                    self.maybe("binds", none)
+                }
+            }
+            .Lit(value) => {
+                self.node("PLit", at)
+                self.value(f, "value", value)
+            }
+            .Range(from, to, closed) => {
+                self.node("PRange", at)
+                self.value(f, "from", from)
+                self.value(f, "to", to)
+                self.flag("closed", closed)
+            }
+        }
+        self.out += "}}"
+    }
+
+    fn arms(mut self, f: ast.File, list: List[ast.Arm]) {
+        self.list("arms")
+        for i, arm in list {
+            self.comma(i)
+            self.node("Arm", arm.at)
+            self.at(arm.at)
+            self.list("pats")
+            for j, pat in arm.pats {
+                self.comma(j)
+                self.pattern(f, pat)
+            }
+            self.out += "]"
+            self.block(f, "body", arm.body)
+            self.out += "}}"
+        }
+        self.out += "]"
+    }
+
+    fn optional(mut self, f: ast.File, key: Str, value: ast.Expr?) {
+        self.key(key)
+        if let e = value {
+            self.expr(f, e)
+        } else {
+            self.out += "null"
+        }
+    }
+
+    fn value(mut self, f: ast.File, key: Str, e: ast.Expr) {
+        self.key(key)
+        self.expr(f, e)
+    }
+
+    fn expressions(mut self, f: ast.File, key: Str, list: List[ast.Expr]) {
+        self.list(key)
+        for i, e in list {
+            self.comma(i)
+            self.expr(f, e)
+        }
+        self.out += "]"
+    }
+
+    fn expr(mut self, f: ast.File, e: ast.Expr) {
+        var current = e
+        var open = 1
+        while let child = self.expression(f, f.exprs[current.id]) {
+            current = child
+            open += 1
+        }
+        self.out += "}}".repeat(open)
+    }
+
+    // Return the last child if it can extend a chain at the same parse depth.
+    fn expression(mut self, f: ast.File, e: ast.Expression) -> ast.Expr? {
+        let at = e.at
+        match e.kind {
+            .Int(digits) => {
+                self.node("Int", at)
+                self.field("value", digits)
+            }
+            .Float(n) => {
+                self.node("Float", at)
+                self.out += ",\"value\":{n}"
+            }
+            .Byte(b) => {
+                self.node("Byte", at)
+                self.out += ",\"value\":{b}"
+            }
+            .Bool(b) => {
+                self.node("Bool", at)
+                self.flag("value", b)
+            }
+            .None => self.node("None", at)
+            .Unit => self.node("Unit", at)
+            .Text(parts) => {
+                self.node("Text", at)
+                self.list("parts")
+                for i, part in parts {
+                    self.comma(i)
+                    match part {
+                        .Text(s) => {
+                            self.out += quote(s)
+                        }
+                        .Value(value) => self.expr(f, value)
+                    }
+                }
+                self.out += "]"
+            }
+            .Name(name) => {
+                self.node("Name", at)
+                self.field("name", name)
+            }
+            .Dot(of, name) => {
+                self.node("Dot", at)
+                self.field("name", name)
+                self.key("of")
+                return of
+            }
+            .Variant(name) => {
+                self.node("Variant", at)
+                self.field("name", name)
+            }
+            .Index(of, args) => {
+                self.node("Index", at)
+                self.expressions(f, "args", args)
+                self.key("of")
+                return of
+            }
+            .Slice(of, from, to, closed) => {
+                self.node("Slice", at)
+                self.optional(f, "from", from)
+                self.optional(f, "to", to)
+                self.flag("closed", closed)
+                self.key("of")
+                return of
+            }
+            .Call(of, args) => {
+                self.node("Call", at)
+                self.list("args")
+                for i, arg in args {
+                    self.comma(i)
+                    self.out += "{{"
+                    self.maybe("name", arg.name)
+                    self.value(f, "value", arg.value)
+                    self.out += "}}"
+                }
+                self.out += "]"
+                self.key("of")
+                return of
+            }
+            .Mut(of) => {
+                self.node("Mut", at)
+                self.value(f, "of", of)
+            }
+            .Take(of) => {
+                self.node("Take", at)
+                self.value(f, "of", of)
+            }
+            .Try(of) => {
+                self.node("Try", at)
+                self.value(f, "of", of)
+            }
+            .Un(op, of) => {
+                self.node("Un", at)
+                self.field("op", op)
+                self.value(f, "of", of)
+            }
+            .Bin(op, left, right) => {
+                self.node("Bin", at)
+                self.field("op", op)
+                self.value(f, "r", right)
+                self.key("l")
+                return left
+            }
+            .Else(of, name, body) => {
+                self.node("Else", at)
+                self.maybe("name", name)
+                self.block(f, "body", body)
+                self.key("of")
+                return of
+            }
+            .IfVal(b) => {
+                self.node("IfVal", at)
+                self.branch(f, b)
+            }
+            .Match(on, list) => {
+                self.node("Match", at)
+                self.value(f, "on", on)
+                self.arms(f, list)
+            }
+            .Range(from, to, closed) => {
+                self.node("Range", at)
+                self.value(f, "from", from)
+                self.value(f, "to", to)
+                self.flag("closed", closed)
+            }
+            .List(items) => {
+                self.node("List", at)
+                self.expressions(f, "items", items)
+            }
+            .MapLit(items) => {
+                self.node("MapLit", at)
+                self.list("items")
+                for i, pair in items {
+                    self.comma(i)
+                    self.out += "{{"
+                    self.value(f, "key", pair.key)
+                    self.value(f, "value", pair.value)
+                    self.out += "}}"
+                }
+                self.out += "]"
+            }
+            .TypeRef(ty) => {
+                self.node("TypeRef", at)
+                self.key("type")
+                self.type(ty)
+            }
+            .Lambda(args, body) => {
+                self.node("Lambda", at)
+                self.names("params", args)
+                self.value(f, "body", body)
+            }
+        }
+        return none
+    }
+}
+
+fn dump(f: ast.File) -> Str {
+    var w = Writer(file: quote(f.file))
+    w.node("File", ast.Pos(line: 1, col: 1))
+    w.list("items")
+    for i, it in f.items {
+        w.comma(i)
+        w.item(f, it)
+    }
+    w.out += "]"
+    w.list("comments")
+    for i, c in f.comments {
+        w.comma(i)
+        w.out += "{{\"line\":{c.line}"
+        w.field("text", c.text)
+        w.flag("own", c.own)
+        w.out += "}}"
+    }
+    w.out += "]}}"
+    return take w.out
+}
+
+fn diagnostic(e: errors.Error) -> Str {
+    var w = Writer(file: quote(e.file), out: "{{")
+    w.at(e.at)
+    w.field("message", e.message)
+    w.field("fix", e.fix)
+    w.out += "}}"
+    return take w.out
+}
+
+fn benchmark(s: Str, file: Str) {
+    for _ in 0..5 {
+        let start = clock()
+        let tree = parse.parse(s, file) else (e) {
+            print_err(errors.report(e, s))
+            exit(2)
+        }
+        let ms = (clock() - start) * 1000.0
+        print("{ms} ms for {tree.items.len()} items and {tree.exprs.len()} expressions")
+    }
+}
+
+fn run(s: Str, file: Str, action: Str) ! errors.Error {
+    if action == "--bench" {
+        benchmark(s, file)
+    } else if action == "--fmt" {
+        write(try fmt.fmt(s, file))
+    } else {
+        print(dump(try parse.parse(s, file)))
+    }
+}
+
+// JSON lines let the comparison suite run many small inputs in one process.
+fn compare(s: Str, file: Str) {
+    let tree = parse.parse(s, file) else (e) {
+        let report = quote(errors.report(e, s))
+        print("{{\"error\":{diagnostic(e)},\"report\":{report}}}")
+        return
+    }
+    let text = fmt.fmt(s, file) else trap("formatter rejected {file}")
+    print("{{\"tree\":{dump(tree)},\"formatted\":{quote(text)}}}")
+}
+
+fn batch() {
+    while let line = read_line() {
+        let request = json.parse(line) else trap("expected JSON")
+        match request {
+            .Array(pair) => {
+                if pair.len() != 2 {
+                    trap("expected file and source")
+                }
+                match pair[0] {
+                    .String(file) => {
+                        match pair[1] {
+                            .String(s) => compare(s, file)
+                            _ => trap("expected source text")
+                        }
+                    }
+                    _ => trap("expected a file name")
+                }
+            }
+            _ => trap("expected [file, source]")
+        }
+    }
+}
+
+fn main() ! IoError {
+    let options = args()
+    let flag = (options.first() else "").copy()
+    if flag == "--batch" {
+        batch()
+        return
+    }
+    let index = if flag == "--fmt" or flag == "--bench" {
+        1
+    } else {
+        0
+    }
+    let file = (options.get(index) else "stdin").copy()
+    let s = if options.len() > index {
+        try read_file(file)
+    } else {
+        read_all()
+    }
+    run(s, file, flag) else (e) {
+        if index == 0 {
+            print(diagnostic(e))
+        }
+        print_err(errors.report(e, s))
+        exit(2)
+    }
+}
+
+test "the dump keeps numbers beyond machine precision" {
+    let f = parse.parse("const n=0xffffffffffffffff", "a") else trap("parse failed")
+    assert dump(f).contains("\"value\":\"18446744073709551615\"")
+}

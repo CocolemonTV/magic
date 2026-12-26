@@ -1,0 +1,2060 @@
+use ast
+use errors
+
+const LIMIT = 180
+
+pub enum Tag {
+    End
+    Comment
+    Name
+    Upper
+    Discard
+    BadName
+    Integer
+    Decimal
+    Byte
+    Quote
+    Text
+    EndQuote
+    Open
+    Close
+    Paren
+    EndParen
+    Bracket
+    EndBracket
+    Brace
+    EndBrace
+    Comma
+    Colon
+    Dot
+    Question
+    Bang
+    Arrow
+    Gives
+    Range
+    Inclusive
+    Equal
+    Assign
+    Compare
+    Bar
+    Caret
+    Amp
+    Tilde
+    Shift
+    Minus
+    Sum
+    Product
+    Let
+    Var
+    For
+    In
+    While
+    Break
+    Continue
+    Return
+    Fail
+    If
+    Else
+    Match
+    True
+    False
+    None
+    Try
+    Take
+    Mut
+    And
+    Or
+    Not
+    Together
+    Wild
+    Assert
+    Fn
+    Struct
+    Enum
+    Pub
+    Use
+    Extern
+    Const
+}
+
+// Only the formatter needs comments interleaved with tokens and layout hints.
+pub struct Mark {
+    tag: Tag
+    line: Int
+    start: Int
+    end: Int
+    own: Bool = false
+    boundary: Bool = false
+    prefix: Bool = false
+    tight: Bool = false
+    verbatim: Int = 0
+}
+
+struct Token {
+    tag: Tag
+    at: ast.Pos
+    start: Int
+    end: Int
+    mark: Int
+}
+
+fn too_deep(file: Str, at: ast.Pos) -> errors.Error {
+    return errors.oops(
+        file,
+        at,
+        "This goes too many levels deep.",
+        "Give part of it a name, or split it into smaller functions."
+    )
+}
+
+fn keyword(s: Str) -> Tag {
+    return match s {
+        "let" => Tag.Let
+        "var" => Tag.Var
+        "for" => Tag.For
+        "in" => Tag.In
+        "while" => Tag.While
+        "break" => Tag.Break
+        "continue" => Tag.Continue
+        "return" => Tag.Return
+        "fail" => Tag.Fail
+        "if" => Tag.If
+        "else" => Tag.Else
+        "match" => Tag.Match
+        "true" => Tag.True
+        "false" => Tag.False
+        "none" => Tag.None
+        "try" => Tag.Try
+        "take" => Tag.Take
+        "mut" => Tag.Mut
+        "and" => Tag.And
+        "or" => Tag.Or
+        "not" => Tag.Not
+        "together" => Tag.Together
+        "wild" => Tag.Wild
+        "assert" => Tag.Assert
+        "fn" => Tag.Fn
+        "struct" => Tag.Struct
+        "enum" => Tag.Enum
+        "pub" => Tag.Pub
+        "use" => Tag.Use
+        "extern" => Tag.Extern
+        "const" => Tag.Const
+        "_" => Tag.Discard
+        _ => {
+            if s[0] == '_' {
+                return Tag.BadName
+            }
+            if s[0] <= 'Z' {
+                return Tag.Upper
+            }
+            Tag.Name
+        }
+    }
+}
+
+fn digit(c: U8) -> Bool = '0' <= c and c <= '9'
+
+fn letter(c: U8) -> Bool = ('a' <= c and c <= 'z') or ('A' <= c and c <= 'Z') or c == '_'
+
+fn hex(c: U8) -> Int {
+    if digit(c) {
+        return Int(c) - 48
+    }
+    if 'a' <= c and c <= 'f' {
+        return Int(c) - 87
+    }
+    if 'A' <= c and c <= 'F' {
+        return Int(c) - 55
+    }
+    return 16
+}
+
+fn pair(s: Str) -> Tag? {
+    match s {
+        ".." => return Tag.Range
+        "->" => return Tag.Arrow
+        "=>" => return Tag.Gives
+        "==" | "!=" | "<=" | ">=" => return Tag.Compare
+        "<<" | ">>" => return Tag.Shift
+        "+=" | "-=" | "*=" | "/=" | "%=" => return Tag.Assign
+        "+%" | "-%" => return Tag.Sum
+        "*%" => return Tag.Product
+        _ => return none
+    }
+}
+
+fn symbol(c: U8) -> Tag? {
+    match c {
+        '(' => return Tag.Paren
+        ')' => return Tag.EndParen
+        '[' => return Tag.Bracket
+        ']' => return Tag.EndBracket
+        '{' => return Tag.Brace
+        '}' => return Tag.EndBrace
+        ',' => return Tag.Comma
+        ':' => return Tag.Colon
+        '.' => return Tag.Dot
+        '?' => return Tag.Question
+        '!' => return Tag.Bang
+        '|' => return Tag.Bar
+        '&' => return Tag.Amp
+        '^' => return Tag.Caret
+        '~' => return Tag.Tilde
+        '+' => return Tag.Sum
+        '-' => return Tag.Minus
+        '*' | '/' | '%' => return Tag.Product
+        '<' | '>' => return Tag.Compare
+        '=' => return Tag.Equal
+        _ => return none
+    }
+}
+
+fn mistake(file: Str, at: ast.Pos, s: Str) ! errors.Error {
+    match s {
+        ":=" => fail errors.oops(
+            file,
+            at,
+            "Magic uses `=` to give a name a value.",
+            "Write `let x = value` or `var x = value`."
+        )
+        "++" => fail errors.oops(file, at, "There is no `++` here.", "Add one with `i += 1`.")
+        "--" => fail errors.oops(
+            file,
+            at,
+            "There is no `--` here.",
+            "Subtract one with `i -= 1`, or put a space between the two minus signs."
+        )
+        "&&" => fail errors.oops(file, at, "Magic spells this `and`.", "Write `a and b`.")
+        "||" => fail errors.oops(file, at, "Magic spells this `or`.", "Write `a or b`.")
+        "::" => fail errors.oops(
+            file,
+            at,
+            "A dot joins names in Magic.",
+            "Write `Shape.Circle` or `shapes.area`."
+        )
+        _ => return
+    }
+}
+
+struct Parser {
+    tree: ast.File
+    source: Str = ""
+    groups: List[Tag] = []
+    boundary: Int = 0
+    depth: Int = 0
+    arm: Int = -1
+    header: Int = -1
+    tokens: List[Token] = []
+    values: List[Literal] = []
+    marks: List[Mark] = []
+    layout: Bool
+    i: Int = 0
+    line: Int = 1
+    // Adjust the line base after non-ASCII text so columns stay cheap for names.
+    base: Int = 0
+    last: Int = 0
+
+    fn current(self) -> Token = self.tokens[self.i]
+
+    fn previous(self) -> Token = self.tokens[self.i - 1]
+
+    fn is(self, tag: Tag) -> Bool = self.tokens[self.i].tag == tag
+
+    fn tag(self, i: Int) -> Tag {
+        if i >= self.tokens.len() {
+            return Tag.End
+        }
+        return self.tokens[i].tag
+    }
+
+    fn next(self, tag: Tag) -> Bool = self.tag(self.i + 1) == tag
+
+    fn raw(self, t: Token) -> Str = self.source[t.start..t.end].copy()
+
+    fn word(self, s: Str) -> Bool {
+        let t = self.current()
+        return self.source[t.start..t.end] == s
+    }
+
+    fn newline(self) -> Bool {
+        return self.i > 0 and self.current().at.line > self.previous().at.line
+    }
+
+    fn ended(self) -> Bool {
+        if not self.newline() or self.is(.Dot) {
+            return false
+        }
+        if self.is(.Else) {
+            return true
+        }
+        if let group = self.groups.last() {
+            if group != Tag.Brace {
+                return false
+            }
+        }
+        let last = self.previous().tag
+        return match last {
+            .Comma | .Gives | .Range | .Inclusive | .Equal | .Assign => false
+            _ => precedence(last) == 0
+        }
+    }
+
+    fn start(mut self) {
+        self.boundary = self.i
+        if self.layout {
+            self.marks[self.current().mark].boundary = true
+        }
+    }
+
+    fn enter(mut self) ! errors.Error {
+        self.depth += 1
+        if self.depth > LIMIT {
+            fail too_deep(self.tree.file, self.current().at)
+        }
+    }
+
+    fn problem(self, t: Token, what: Str, fix: Str) -> errors.Error {
+        if t.tag == Tag.Else and self.newline() {
+            return errors.oops(
+                self.tree.file,
+                t.at,
+                "`else` starts a new line.",
+                "Put `else` on the same line as the value or closing `}}` it follows."
+            )
+        }
+        if t.tag == Tag.Brace and self.i > 0 and self.previous().tag == Tag.Upper {
+            let name = self.raw(self.previous())
+            return errors.oops(
+                self.tree.file,
+                t.at,
+                "Struct values use parentheses.",
+                "Write `{name}(x: 1)`."
+            )
+        }
+        return errors.oops(self.tree.file, t.at, what, fix)
+    }
+
+    fn error(self, what: Str, fix: Str) -> errors.Error {
+        return self.problem(self.current(), what, fix)
+    }
+
+    fn missing(self, what: Str, fix: Str) -> errors.Error {
+        if not self.ended() or self.is(.Else) {
+            return self.error(what, fix)
+        }
+        let last = self.previous().at
+        let at = ast.Pos(line: last.line, col: last.col + last.len)
+        return errors.oops(self.tree.file, at, what, fix)
+    }
+
+    fn advance(mut self) -> Token ! errors.Error {
+        let t = self.current()
+        if self.i != self.boundary and self.ended() and t.tag != Tag.EndBrace {
+            fail self.error(
+                "This line starts a new statement.",
+                "Keep these parts on one line, or break after an operator."
+            )
+        }
+        self.i += 1
+        match t.tag {
+            .Paren | .Bracket | .Brace | .Open => self.groups.push(t.tag)
+            .EndParen | .EndBracket | .EndBrace | .Close => {
+                _ = self.groups.pop()
+            }
+            _ => {}
+        }
+        return t
+    }
+
+    fn eat(mut self, tag: Tag) -> Bool ! errors.Error {
+        if not self.is(tag) {
+            return false
+        }
+        _ = try self.advance()
+        return true
+    }
+
+    fn need(mut self, tag: Tag, spelling: Str, fix: Str) -> Token ! errors.Error {
+        if self.is(tag) {
+            return try self.advance()
+        }
+        fail self.missing("Expected `{spelling}` here.", fix)
+    }
+
+    fn close(mut self, open: Token) ! errors.Error {
+        let tag = closing(open.tag)
+        if try self.eat(tag) {
+            return
+        }
+        let left = self.raw(open)
+        let right = delimiter(tag)
+        let at = if self.is(.End) {
+            open
+        } else {
+            self.current()
+        }
+        fail self.problem(
+            at,
+            "The `{left}` on line {open.at.line} needs a matching `{right}`.",
+            "Add `{right}` to close it."
+        )
+    }
+
+    fn check_open(mut self, open: Token) ! errors.Error {
+        if not self.is(closing(open.tag)) {
+            match self.current().tag {
+                .EndParen | .EndBracket | .EndBrace | .End | .Close => try self.close(open)
+                _ => {}
+            }
+        }
+    }
+
+    fn begin(mut self, tag: Tag) -> Token ! errors.Error {
+        if not self.is(tag) {
+            let s = delimiter(tag)
+            fail self.missing("Expected `{s}` here.", "Add `{s}` here.")
+        }
+        let open = try self.advance()
+        if self.layout {
+            self.marks[open.mark].tight = true
+        }
+        return open
+    }
+
+    // The same separator rules apply to every comma-separated series.
+    fn more(mut self, open: Token) -> Bool ! errors.Error {
+        let right = closing(open.tag)
+        if self.previous().start != open.start and not (try self.eat(.Comma)) {
+            match self.current().tag {
+                .EndParen | .EndBracket | .EndBrace | .End => {}
+                _ => {
+                    let s = delimiter(right)
+                    fail self.error(
+                        "Expected a comma or `{s}` here.",
+                        "Put a comma between entries, or end the list with `{s}`."
+                    )
+                }
+            }
+            try self.close(open)
+            return false
+        }
+        if self.is(right) or self.is(.End) {
+            try self.close(open)
+            return false
+        }
+        try self.check_open(open)
+        return true
+    }
+
+    fn name(mut self, kind: Str) -> Str ! errors.Error {
+        if not self.is(.Name) {
+            fail self.error(
+                "This {kind} needs a small letter at the start.",
+                "Try a name like `count`."
+            )
+        }
+        let t = try self.advance()
+        return self.raw(t)
+    }
+
+    fn upper(mut self, kind: Str) -> Str ! errors.Error {
+        if not self.is(.Upper) {
+            if let spelling = type_hint(self.raw(self.current())) {
+                fail self.error(
+                    "Type names start with a capital letter.",
+                    "Write `{spelling}` here."
+                )
+            }
+            fail self.error(
+                "This {kind} needs a capital letter at the start.",
+                "Try a name like `Point`."
+            )
+        }
+        let t = try self.advance()
+        return self.raw(t)
+    }
+
+    fn mode(mut self) -> ast.Mode ! errors.Error {
+        if try self.eat(.Mut) {
+            return ast.Mode.Mut
+        }
+        if try self.eat(.Take) {
+            return ast.Mode.Take
+        }
+        return ast.Mode.Read
+    }
+
+    fn pos(self, start: Int, len: Int) -> ast.Pos {
+        return ast.Pos(line: self.line, col: start - self.base + 1, len: len)
+    }
+
+    fn emit(mut self, tag: Tag, start: Int) {
+        let size = max(1, self.i - start)
+        let at = self.pos(start, size)
+        let token = Token(tag: tag, at: at, start: start, end: self.i, mark: self.marks.len())
+        self.tokens.push(token)
+        if self.layout and tag != Tag.End {
+            self.marks.push(Mark(tag: tag, line: self.line, start: start, end: self.i))
+        }
+        self.last = self.line
+    }
+
+    fn comment(mut self, s: Str) {
+        let start = self.i
+        let own = self.last != self.line
+        while self.i < s.len() and s[self.i] != '\n' and s[self.i] != '\r' {
+            self.i += 1
+        }
+        if self.layout {
+            self.marks.push(
+                Mark(tag: .Comment, line: self.line, start: start, end: self.i, own: own)
+            )
+        }
+        self.tree.comments.push(
+            ast.Comment(line: self.line, text: s[start..self.i].copy(), own: own)
+        )
+    }
+}
+
+// Keep decoded values out of the token list. The parser takes them in order.
+enum Literal {
+    Text(value: Str)
+    Byte(value: U8)
+    Decimal(value: Float)
+}
+
+fn peek(s: Str, i: Int) -> U8 {
+    if i < s.len() {
+        return s[i]
+    }
+    return 0
+}
+
+fn digits(s: Str, start: Int, base: Int) -> Int {
+    var i = start
+    while i < s.len() and hex(s[i]) < base {
+        i += 1
+        if peek(s, i) == '_' and hex(peek(s, i + 1)) < base {
+            i += 1
+        }
+    }
+    return i
+}
+
+// Some C libraries report underflow as a failed conversion too.
+fn underflow(s: Str) -> Bool {
+    var point = 0
+    var first = -1
+    var count = 0
+    var fraction = false
+    var exponent = 0
+    for i, b in s {
+        if b == 'e' or b == 'E' {
+            exponent = s[i + 1..].to_int() else if s[i + 1] == '-' {
+                -s.len()
+            } else {
+                s.len()
+            }
+            break
+        }
+        if b == '.' {
+            fraction = true
+        } else {
+            if not fraction {
+                point += 1
+            }
+            if b != '0' and first < 0 {
+                first = count
+            }
+            count += 1
+        }
+    }
+    return first < 0 or exponent < first - point
+}
+
+fn number(s: Str, mut a: Parser) ! errors.Error {
+    let start = a.i
+    var base = 10
+    if s[start] == '0' {
+        let prefix = peek(s, start + 1)
+        if prefix == 'b' and hex(peek(s, start + 2)) < 2 {
+            base = 2
+        }
+        if prefix == 'x' and hex(peek(s, start + 2)) < 16 {
+            base = 16
+        }
+    }
+    let begin = if base == 10 {
+        start
+    } else {
+        start + 2
+    }
+    a.i = digits(s, begin, base)
+    var decimal = false
+    if base == 10 and peek(s, a.i) == '.' and digit(peek(s, a.i + 1)) {
+        decimal = true
+        a.i = digits(s, a.i + 1, 10)
+    }
+    let c = peek(s, a.i)
+    if base == 10 and (c == 'e' or c == 'E') {
+        var i = a.i + 1
+        if peek(s, i) == '+' or peek(s, i) == '-' {
+            i += 1
+        }
+        if digit(peek(s, i)) {
+            decimal = true
+            a.i = digits(s, i, 10)
+        }
+    }
+    if letter(peek(s, a.i)) or digit(peek(s, a.i)) {
+        fail errors.oops(
+            a.tree.file,
+            a.pos(a.i, 1),
+            "This does not belong in the number.",
+            "Try `1_000`, `0xff`, `0b101` or `1.5e2`."
+        )
+    }
+    if decimal {
+        let clean = s[start..a.i].replace("_", "")
+        let value = clean.to_float() else {
+            if not underflow(clean) {
+                fail errors.oops(
+                    a.tree.file,
+                    a.pos(start, a.i - start),
+                    "This number is too large for Float.",
+                    "Use a smaller exponent."
+                )
+            }
+            0.0
+        }
+        a.values.push(.Decimal(value))
+        a.emit(.Decimal, start)
+    } else {
+        let limit = match base {
+            2 => 1024
+            16 => 256
+            _ => 309
+        }
+        if a.i - begin > limit {
+            var n = 0
+            for b in s[begin..a.i] {
+                if b != '_' and (n > 0 or b != '0') {
+                    n += 1
+                }
+            }
+            if n > limit {
+                fail errors.oops(
+                    a.tree.file,
+                    a.pos(start, a.i - start),
+                    "This number is too large for any number type.",
+                    "Use a smaller number."
+                )
+            }
+        }
+        a.emit(.Integer, start)
+    }
+}
+
+fn escape(s: Str, mut a: Parser, quote: U8) -> Int ! errors.Error {
+    let start = a.i
+    let c = peek(s, start + 1)
+    a.i += 2
+    if c == quote or c == '\\' {
+        return Int(c)
+    }
+    let at = a.pos(start, 2)
+    match c {
+        'n' => return 10
+        'r' => return 13
+        't' => return 9
+        '0' => return 0
+        'x' => {
+            let hi = hex(peek(s, a.i))
+            let lo = hex(peek(s, a.i + 1))
+            if hi == 16 or lo == 16 {
+                fail errors.oops(
+                    a.tree.file,
+                    at,
+                    "This escape needs two hex digits.",
+                    "Write a byte like `\\x41`."
+                )
+            }
+            if quote == '"' and hi >= 8 {
+                fail errors.oops(
+                    a.tree.file,
+                    a.pos(start, 4),
+                    "In text, `\\x` stops at `\\x7F`.",
+                    "Write the character itself or `\\u{{E9}}`. For a raw byte use `push_byte`."
+                )
+            }
+            a.i += 2
+            return hi * 16 + lo
+        }
+        _ => {}
+    }
+    if c == 'u' and quote == '"' {
+        var n = 0
+        if peek(s, a.i) == '{' {
+            a.i += 1
+            let begin = a.i
+            while a.i - begin < 6 and hex(peek(s, a.i)) < 16 {
+                n = n * 16 + hex(s[a.i])
+                a.i += 1
+            }
+            if begin < a.i and peek(s, a.i) == '}' and n <= 0x10ffff and (n < 0xd800 or n > 0xdfff) {
+                a.i += 1
+                return n
+            }
+        }
+        fail errors.oops(
+            a.tree.file,
+            at,
+            "This escape needs a Unicode character.",
+            "Write a code point like `\\u{{1F34B}}`."
+        )
+    }
+    fail errors.oops(
+        a.tree.file,
+        at,
+        "This escape is unknown.",
+        "Write `\\\\` for a backslash or `\\n` for a newline."
+    )
+}
+
+fn byte(s: Str, mut a: Parser) ! errors.Error {
+    let start = a.i
+    a.i += 1
+    let c = peek(s, a.i)
+    if a.i == s.len() or c == '\'' or c == '\n' or c == '\r' {
+        fail errors.oops(
+            a.tree.file,
+            a.pos(start, 1),
+            "Single quotes need one byte.",
+            "Write a byte like `'a'` or use double quotes for text."
+        )
+    }
+    var value = c
+    if c == '\\' {
+        value = U8(try escape(s, mut a, '\''))
+    } else {
+        a.i += 1
+    }
+    if peek(s, a.i) != '\'' or c > 127 {
+        fail errors.oops(
+            a.tree.file,
+            a.pos(start, 1),
+            "Single quotes hold just one byte.",
+            "Use double quotes for text, or close a byte like `'a'` with a single quote."
+        )
+    }
+    a.i += 1
+    a.values.push(.Byte(value))
+    a.emit(.Byte, start)
+}
+
+fn string(s: Str, mut a: Parser, depth: Int) ! errors.Error {
+    let quote = a.pos(a.i, 1)
+    a.i += 1
+    a.emit(.Quote, a.i - 1)
+    var start = a.i
+    var value = ""
+    while a.i < s.len() {
+        let c = s[a.i]
+        if c == '\n' or c == '\r' {
+            break
+        }
+        if c == '\\' {
+            value.push_char(try escape(s, mut a, '"'))
+        } else if (c == '{' or c == '}') and peek(s, a.i + 1) == c {
+            value.push_byte(c)
+            a.i += 2
+        } else if c == '}' {
+            fail errors.oops(
+                a.tree.file,
+                a.pos(a.i, 1),
+                "This `}}` has no opening `{{`.",
+                "Write `}}}}` to put a brace in text."
+            )
+        } else if c == '"' or c == '{' {
+            if a.i > start {
+                a.values.push(.Text(take value))
+                value = ""
+                a.emit(.Text, start)
+            }
+            a.i += 1
+            if c == '"' {
+                a.emit(.EndQuote, a.i - 1)
+                return
+            }
+            let brace = a.pos(a.i - 1, 1)
+            a.emit(.Open, a.i - 1)
+            try scan(s, mut a, brace, depth + 1)
+            start = a.i
+        } else {
+            value.push_byte(c)
+            if c >= 128 and c < 192 {
+                a.base += 1
+            }
+            if c >= 240 {
+                a.base -= 1
+            }
+            a.i += 1
+        }
+    }
+    fail errors.oops(
+        a.tree.file,
+        quote,
+        "This string is still open.",
+        "Add a closing double quote. Write `\\n` for a newline."
+    )
+}
+
+fn finished_value(tag: Tag) -> Bool {
+    return match tag {
+        .EndParen | .EndBracket | .EndBrace | .EndQuote | .Integer | .Decimal | .Byte | .Name | .Upper => true
+        _ => false
+    }
+}
+
+fn punctuation(s: Str, mut a: Parser) ! errors.Error {
+    let start = a.i
+    let c = s[start]
+    if c == ';' {
+        // At EOF the bootstrap's two-character lookahead is just the semicolon.
+        let size = if start + 1 == s.len() {
+            2
+        } else {
+            1
+        }
+        fail errors.oops(
+            a.tree.file,
+            a.pos(start, size),
+            "Magic has no semicolons.",
+            "End the statement with a newline."
+        )
+    }
+    if start + 1 < s.len() {
+        if let tag = pair(s[start..start + 2]) {
+            a.i += 2
+            if tag == Tag.Range and peek(s, a.i) == '=' {
+                a.i += 1
+                a.emit(.Inclusive, start)
+            } else {
+                a.emit(tag, start)
+            }
+            return
+        }
+        if s[start + 1] == c or c == ':' {
+            try mistake(a.tree.file, a.pos(start, 2), s[start..start + 2])
+        }
+    }
+    let tag = symbol(c) else fail errors.oops(
+        a.tree.file,
+        a.pos(start, 1),
+        "This character has no meaning here.",
+        "Use letters, digits and underscores in names, and `//` for comments."
+    )
+    a.i += 1
+    a.emit(tag, start)
+}
+
+// Scan the whole file before parsing. A bad escape can precede a syntax error
+// in the diagnostics even when it comes later in the source.
+fn scan(s: Str, mut a: Parser, interpolation: ast.Pos?, depth: Int) ! errors.Error {
+    if depth > LIMIT {
+        fail too_deep(a.tree.file, a.pos(a.i, 1))
+    }
+    var braces = 0
+    while a.i < s.len() {
+        let start = a.i
+        let c = s[start]
+        if c == ' ' or c == '\t' {
+            a.i += 1
+        } else if c == '\n' or c == '\r' {
+            a.i += 1
+            if c == '\r' and peek(s, a.i) == '\n' {
+                a.i += 1
+            }
+            a.base = a.i
+            a.line += 1
+        } else if c == '/' and peek(s, start + 1) == '/' {
+            a.comment(s)
+        } else if c == '\'' {
+            try byte(s, mut a)
+        } else if c == '"' {
+            if let at = interpolation {
+                if braces == 0 and finished_value(a.tokens[a.tokens.len() - 1].tag) {
+                    fail errors.oops(
+                        a.tree.file,
+                        at,
+                        "The expression in this string is still open.",
+                        "Add `}}` before the closing quote."
+                    )
+                }
+            }
+            try string(s, mut a, depth)
+        } else if digit(c) {
+            try number(s, mut a)
+        } else if letter(c) {
+            a.i += 1
+            while a.i < s.len() and (letter(s[a.i]) or digit(s[a.i])) {
+                a.i += 1
+            }
+            if s[start..a.i] == "null" {
+                fail errors.oops(
+                    a.tree.file,
+                    a.pos(start, 4),
+                    "An empty optional is called `none`.",
+                    "Use `none` with a type like `Int?`."
+                )
+            }
+            a.emit(keyword(s[start..a.i]), start)
+        } else if c == '}' and interpolation != none and braces == 0 {
+            a.i += 1
+            a.emit(.Close, start)
+            return
+        } else {
+            if c == '{' {
+                braces += 1
+            }
+            if c == '}' {
+                braces -= 1
+            }
+            try punctuation(s, mut a)
+        }
+    }
+    if let at = interpolation {
+        fail errors.oops(
+            a.tree.file,
+            at,
+            "This `{{` in the string is still open.",
+            "Add `}}` after the expression, or write `{{{{` for a plain brace."
+        )
+    }
+    a.emit(.End, s.len())
+}
+
+test "columns after Unicode text and nested interpolation" {
+    var p = Parser(tree: ast.File(file: "sample"), layout: false)
+    scan("\"🍋{{\"λ\"}}\" x", mut p, none, 1) else trap("scan failed")
+    assert p.tokens[p.tokens.len() - 2].at.col == 11
+}
+
+fn precedence(tag: Tag) -> Int {
+    return match tag {
+        .Else => 1
+        .Or => 2
+        .And => 3
+        .Compare => 5
+        .Bar => 6
+        .Caret => 7
+        .Amp => 8
+        .Shift => 9
+        .Minus | .Sum => 10
+        .Product => 11
+        _ => 0
+    }
+}
+
+fn closing(tag: Tag) -> Tag {
+    return match tag {
+        .Paren => Tag.EndParen
+        .Bracket => Tag.EndBracket
+        .Brace => Tag.EndBrace
+        _ => Tag.End
+    }
+}
+
+fn delimiter(tag: Tag) -> Str {
+    return match tag {
+        .Paren => "("
+        .Bracket => "["
+        .EndParen => ")"
+        .EndBracket => "]"
+        _ => "}}"
+    }
+}
+
+fn type_hint(s: Str) -> Str? {
+    match s {
+        "i64" => return "Int"
+        "f64" => return "Float"
+        "string" => return "Str"
+        "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "f32" | "int" | "float" | "str" | "bool" => return s[
+            0..1
+        ].upper() + s[1..]
+        _ => return none
+    }
+}
+
+fn generics(mut p: Parser) -> List[Str] ! errors.Error {
+    var names: List[Str] = []
+    if p.is(.Bracket) {
+        let open = try p.begin(.Bracket)
+        while try p.more(open) {
+            names.push(try p.upper("type parameter"))
+        }
+    }
+    return names
+}
+
+fn optional_type(mut p: Parser, tag: Tag) -> ast.Type? ! errors.Error {
+    if try p.eat(tag) {
+        return try read_type(mut p)
+    }
+    return none
+}
+
+fn named_type(mut p: Parser) -> ast.TypeKind ! errors.Error {
+    var module: Str? = none
+    let first = p.current()
+    if p.next(.Dot) and letter(p.source[first.start]) and p.source[first.start] >= 'a' {
+        _ = try p.advance()
+        module = p.raw(first)
+        _ = try p.advance()
+    }
+    let name = try p.upper("type")
+    if p.word("<") and (name == "List" or name == "Map") {
+        let fix = if name == "List" {
+            "Try `let xs: List[Int] = []`."
+        } else {
+            "Try `let counts: Map[Str, Int] = [:]`."
+        }
+        fail p.error("Type arguments for `{name}` go in square brackets.", fix)
+    }
+    var args: List[ast.Type] = []
+    if not p.ended() and p.is(.Bracket) {
+        let open = try p.begin(.Bracket)
+        while try p.more(open) {
+            args.push(try read_type(mut p))
+        }
+    }
+    return ast.TypeKind.Name(take module, take name, take args)
+}
+
+fn read_type(mut p: Parser) -> ast.Type ! errors.Error {
+    try p.enter()
+    let t = p.current()
+    var kind = ast.TypeKind.Unit
+    if try p.eat(.Paren) {
+        try p.close(t)
+    } else if try p.eat(.Fn) {
+        let open = try p.begin(.Paren)
+        var params: List[ast.ParamType] = []
+        while try p.more(open) {
+            let mode = try p.mode()
+            params.push(ast.ParamType(mode: mode, type: try read_type(mut p)))
+        }
+        let ret = try optional_type(mut p, .Arrow)
+        let err = try optional_type(mut p, .Bang)
+        kind = ast.TypeKind.Fn(take params, take ret, take err)
+    } else {
+        kind = try named_type(mut p)
+    }
+    var result = ast.Type(at: t.at, kind: take kind)
+    if not p.ended() and (try p.eat(.Question)) {
+        result = ast.Type(at: t.at, kind: .Opt(take result))
+        if p.is(.Question) {
+            fail p.error(
+                "An optional cannot hold another optional.",
+                "Keep just one `?` after the type."
+            )
+        }
+    }
+    p.depth -= 1
+    return result
+}
+
+// Documentation uses the same whitespace set as String.trim in the bootstrap.
+fn doc_space(s: Str) -> Bool {
+    if s.len() == 1 {
+        return s.trim().is_empty()
+    }
+    return match s {
+        "\u{a0}" | "\u{1680}" | "\u{2000}"..="\u{200a}" | "\u{2028}" | "\u{2029}" | "\u{202f}" | "\u{205f}" | "\u{3000}" | "\u{feff}" => true
+        _ => false
+    }
+}
+
+fn doc_line(s: Str) -> Str {
+    var start = 0
+    var end = s.len()
+    while start < end {
+        var next = start + 1
+        while next < end and s[next] >= 128 and s[next] < 192 {
+            next += 1
+        }
+        if not doc_space(s[start..next]) {
+            break
+        }
+        start = next
+    }
+    while end > start {
+        var last = end - 1
+        while last > start and s[last] >= 128 and s[last] < 192 {
+            last -= 1
+        }
+        if not doc_space(s[last..end]) {
+            break
+        }
+        end = last
+    }
+    return s[start..end].copy()
+}
+
+fn documentation(p: Parser) -> Str {
+    if p.tree.comments.is_empty() {
+        return ""
+    }
+    if not p.newline() and p.i > 0 {
+        return ""
+    }
+    let line = p.current().at.line
+    var lo = 0
+    var hi = p.tree.comments.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if p.tree.comments[mid].line < line {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    var lines: List[Str] = []
+    while lo > 0 {
+        lo -= 1
+        if p.tree.comments[lo].line != line - lines.len() - 1 or not p.tree.comments[lo].own or not p.tree.comments[
+            lo
+        ].text.starts_with("///") {
+            break
+        }
+        lines.push(doc_line(p.tree.comments[lo].text[3..]))
+    }
+    lines.reverse()
+    return lines.join("\n")
+}
+
+fn params(mut p: Parser, method: Bool, mut receiver: ast.Mode?) -> List[ast.Param] ! errors.Error {
+    let open = try p.begin(.Paren)
+    var items: List[ast.Param] = []
+    while try p.more(open) {
+        let at = p.current().at
+        let mode = try p.mode()
+        if method and items.is_empty() and receiver == none and p.word("self") and not p.next(
+            .Colon
+        ) {
+            _ = try p.advance()
+            receiver = mode
+        } else {
+            let name = try p.name("parameter")
+            _ = try p.need(.Colon, ":", "Give the parameter a type, like `x: Int`.")
+            let type = try read_type(mut p)
+            items.push(ast.Param(at: at, name: take name, mode: mode, type: take type))
+        }
+    }
+    return items
+}
+
+fn function(mut p: Parser, at: ast.Pos, public: Bool, method: Bool, take doc: Str) -> ast.Function ! errors.Error {
+    let name = try p.name("function name")
+    let vars = try generics(mut p)
+    var receiver: ast.Mode? = none
+    let args = try params(mut p, method, mut receiver)
+    let ret = try optional_type(mut p, .Arrow)
+    let err = try optional_type(mut p, .Bang)
+    let code = if try p.eat(.Equal) {
+        ast.Body.Short(try expr(mut p, 0))
+    } else {
+        ast.Body.Block(try block(mut p))
+    }
+    return ast.Function(
+        at: at,
+        name: take name,
+        public: public,
+        generics: take vars,
+        params: take args,
+        receiver: receiver,
+        ret: take ret,
+        err: take err,
+        code: take code,
+        doc: take doc
+    )
+}
+
+fn field(mut p: Parser, defaults: Bool) -> ast.Field ! errors.Error {
+    let at = p.current().at
+    let name = try p.name("field")
+    _ = try p.need(.Colon, ":", "Give the field a type, like `x: Int`.")
+    let type = try read_type(mut p)
+    var value: ast.Expr? = none
+    if defaults and (try p.eat(.Equal)) {
+        value = try expr(mut p, 0)
+    }
+    return ast.Field(at: at, name: take name, type: take type, value: value)
+}
+
+fn variant(mut p: Parser) -> ast.Variant ! errors.Error {
+    let at = p.current().at
+    let name = try p.upper("variant")
+    var fields: List[ast.Field] = []
+    if p.is(.Paren) {
+        let open = try p.begin(.Paren)
+        while try p.more(open) {
+            fields.push(try field(mut p, false))
+        }
+    }
+    return ast.Variant(at: at, name: take name, fields: take fields)
+}
+
+fn aggregate(mut p: Parser, at: ast.Pos, public: Bool, record: Bool, take doc: Str) -> ast.Item ! errors.Error {
+    let name = try p.upper("type")
+    let vars = try generics(mut p)
+    var fields: List[ast.Field] = []
+    var variants: List[ast.Variant] = []
+    var methods: List[ast.Function] = []
+    let open = try p.need(.Brace, "{{", "Start the type body with `{{`.")
+    while not p.is(.EndBrace) and not p.is(.End) {
+        let member = p.current().at
+        p.start()
+        let docs = documentation(p)
+        let visible = try p.eat(.Pub)
+        if try p.eat(.Fn) {
+            methods.push(try function(mut p, member, visible, true, take docs))
+        } else if visible {
+            fail p.error("Only methods take `pub` here.", "Put `pub` on the type or on a method.")
+        } else if record {
+            fields.push(try field(mut p, true))
+        } else {
+            variants.push(try variant(mut p))
+        }
+        _ = try p.eat(.Comma)
+    }
+    try p.close(open)
+    let def = ast.Definition(
+        at: at,
+        name: take name,
+        public: public,
+        generics: take vars,
+        fns: take methods,
+        doc: take doc
+    )
+    if record {
+        return ast.Item.Struct(take def, take fields)
+    }
+    return ast.Item.Enum(take def, take variants)
+}
+
+fn all_caps(s: Str) -> Bool {
+    for c in s {
+        if c >= 'a' and c <= 'z' {
+            return false
+        }
+    }
+    return true
+}
+
+fn test_name(mut p: Parser) -> Str ! errors.Error {
+    let t = p.current()
+    if not p.is(.Quote) {
+        fail p.error(
+            "A test needs a name in double quotes.",
+            "Try `test \"adds up\" {{ assert 1 + 1 == 2 }}`."
+        )
+    }
+    let parts = try text_parts(mut p)
+    if parts.len() == 1 {
+        match parts[0] {
+            .Text(s) => return s.copy()
+            _ => {}
+        }
+    }
+    fail p.problem(t, "A test name needs plain text.", "Leave expressions out of the name.")
+}
+
+fn item(mut p: Parser) -> ast.Item ! errors.Error {
+    p.start()
+    let at = p.current().at
+    let doc = documentation(p)
+    let public = try p.eat(.Pub)
+    if try p.eat(.Use) {
+        return ast.Item.Use(at, try p.name("module name"))
+    }
+    if try p.eat(.Fn) {
+        return ast.Item.Fn(try function(mut p, at, public, false, take doc))
+    }
+    if try p.eat(.Extern) {
+        _ = try p.need(.Fn, "fn", "Declare a C function with `extern fn`.")
+        let name = try p.name("function name")
+        var receiver: ast.Mode? = none
+        let args = try params(mut p, false, mut receiver)
+        let ret = try optional_type(mut p, .Arrow)
+        return ast.Item.Extern(at, take name, take args, take ret)
+    }
+    if p.is(.Struct) or p.is(.Enum) {
+        let t = try p.advance()
+        return try aggregate(mut p, at, public, t.tag == Tag.Struct, take doc)
+    }
+    if try p.eat(.Const) {
+        let t = p.current()
+        let name = if t.tag == Tag.Upper and all_caps(p.source[t.start..t.end]) {
+            _ = try p.advance()
+            p.raw(t)
+        } else {
+            try p.name("constant")
+        }
+        let type = try optional_type(mut p, .Colon)
+        _ = try p.need(.Equal, "=", "Give the constant a value with `=`.")
+        return ast.Item.Const(at, take name, public, take type, try expr(mut p, 0))
+    }
+    if p.word("test") {
+        _ = try p.advance()
+        let name = try test_name(mut p)
+        return ast.Item.Test(at, take name, try block(mut p))
+    }
+    fail p.error(
+        "A declaration belongs here.",
+        "Start with `fn`, `struct`, `enum`, `use`, `const`, `test` or `extern fn`. Put statements inside a function."
+    )
+}
+
+fn read(s: Str, file: Str, layout: Bool) -> Parser ! errors.Error {
+    var p = Parser(tree: ast.File(file: file.copy()), layout: layout)
+    p.tokens.reserve(s.len() / 4)
+    try scan(s, mut p, none, 1)
+    p.values.reverse()
+    p.tree.exprs.reserve(p.tokens.len() / 3)
+    p.i = 0
+    p.source = s.copy()
+    while not p.is(.End) {
+        let def = try item(mut p)
+        p.tree.items.push(take def)
+    }
+    return p
+}
+
+pub fn parse(s: Str, file: Str) -> ast.File ! errors.Error {
+    let p = try read(s, file, false)
+    return take p.tree
+}
+
+pub fn layout(s: Str, file: Str) -> List[Mark] ! errors.Error {
+    let p = try read(s, file, true)
+    return take p.marks
+}
+
+fn block(mut p: Parser) -> List[ast.Stmt] ! errors.Error {
+    try p.enter()
+    let open = try p.need(.Brace, "{{", "Start the block with `{{` and close it with `}}`.")
+    var body: List[ast.Stmt] = []
+    while not p.is(.EndBrace) and not p.is(.End) {
+        p.start()
+        let at = p.current().at
+        body.push(ast.Stmt(at: at, kind: try statement(mut p)))
+        if p.is(.EndBrace) or p.is(.End) or p.newline() or p.previous().tag == Tag.EndBrace {
+            continue
+        }
+        fail p.error("Two statements share this line.", "Start the next statement on a new line.")
+    }
+    try p.close(open)
+    p.depth -= 1
+    return body
+}
+
+// In a header, the brace after "else (x)" belongs to the loop or branch.
+fn header(mut p: Parser) -> ast.Expr ! errors.Error {
+    let outer = p.header
+    p.header = p.groups.len()
+    let result = try expr(mut p, 0)
+    p.header = outer
+    return result
+}
+
+fn condition(mut p: Parser) -> ast.Condition ! errors.Error {
+    var name: Str? = none
+    if try p.eat(.Let) {
+        name = try p.name("name")
+        _ = try p.need(.Equal, "=", "Write `let x = value` to look inside an optional.")
+    }
+    return ast.Condition(name: take name, cond: try header(mut p))
+}
+
+fn branch(mut p: Parser, value: Bool) -> ast.Branch ! errors.Error {
+    try p.enter()
+    _ = try p.advance()
+    let test = try condition(mut p)
+    let yes = try block(mut p)
+    var no: List[ast.Stmt]? = none
+    if try p.eat(.Else) {
+        if p.is(.If) {
+            let at = p.current().at
+            let nested = try branch(mut p, value)
+            let kind = if value {
+                ast.StmtKind.Do(p.tree.add(at, .IfVal(take nested)))
+            } else {
+                ast.StmtKind.If(take nested)
+            }
+            no = [ast.Stmt(at: at, kind: take kind)]
+        } else {
+            no = try block(mut p)
+        }
+    } else if value {
+        fail p.missing(
+            "An `if` used as a value needs both choices.",
+            "Add `else {{ value }}` after the closing brace."
+        )
+    }
+    p.depth -= 1
+    return ast.Branch(test: take test, yes: take yes, no: take no)
+}
+
+fn for_loop(mut p: Parser) -> ast.StmtKind ! errors.Error {
+    if not p.is(.Mut) and not p.next(.Comma) and not p.next(.In) {
+        fail p.error(
+            "A `for` loop needs a name and a collection.",
+            "Write `for x in items {{ ... }}`, or use `while condition {{ ... }}`."
+        )
+    }
+    var names: List[ast.Binding] = []
+    while true {
+        if names.len() == 2 {
+            fail p.error(
+                "A loop has at most two names.",
+                "Write `for item in items` or `for i, item in items`."
+            )
+        }
+        let t = p.current()
+        let mutable = try p.eat(.Mut)
+        let name = if try p.eat(.Discard) {
+            "_"
+        } else {
+            try p.name("loop name")
+        }
+        names.push(ast.Binding(name: take name, mutable: mutable))
+        if mutable and p.is(.Comma) {
+            fail p.problem(
+                t,
+                "A loop index or key cannot change.",
+                "Put `mut` on the second name, like `for i, mut x in items`."
+            )
+        }
+        if not (try p.eat(.Comma)) {
+            break
+        }
+    }
+    _ = try p.need(.In, "in", "Write `for x in items {{ ... }}`.")
+    var over = try header(mut p)
+    if p.is(.Range) or p.is(.Inclusive) {
+        let op = try p.advance()
+        let to = try header(mut p)
+        over = p.tree.add(op.at, .Range(over, to, op.tag == Tag.Inclusive))
+    }
+    return ast.StmtKind.For(take names, over, try block(mut p))
+}
+
+fn tasks(mut p: Parser) -> ast.StmtKind ! errors.Error {
+    let open = try p.need(.Brace, "{{", "Put the calls inside `together {{ ... }}`.")
+    var parts: List[ast.Task] = []
+    while not p.is(.EndBrace) and not p.is(.End) {
+        let t = p.current()
+        p.start()
+        var name: Str? = none
+        if try p.eat(.Let) {
+            name = try p.name("name")
+            _ = try p.need(.Equal, "=", "Write `let x = f()` to name the result.")
+        }
+        let call = try expr(mut p, 0)
+        match p.tree.exprs[call.id].kind {
+            .Call(_, _) => {}
+            _ => fail p.problem(
+                t,
+                "Each line of `together` needs a call.",
+                "Write `f()` or `let x = f()` and handle failures outside the block."
+            )
+        }
+        parts.push(ast.Task(at: t.at, name: take name, call: call))
+    }
+    try p.close(open)
+    return ast.StmtKind.Together(take parts)
+}
+
+fn exits(tag: Tag) -> Bool {
+    return match tag {
+        .Return | .Fail | .Break | .Continue => true
+        _ => false
+    }
+}
+
+fn leave(mut p: Parser) -> ast.StmtKind ! errors.Error {
+    let t = try p.advance()
+    if t.tag == Tag.Break {
+        return ast.StmtKind.Break
+    }
+    if t.tag == Tag.Continue {
+        return ast.StmtKind.Continue
+    }
+    if t.tag == Tag.Fail {
+        return ast.StmtKind.Fail(try expr(mut p, 0))
+    }
+    let bare = match p.current().tag {
+        .EndBrace | .EndParen | .EndBracket | .Comma | .End | .Close => true
+        _ => p.ended() or starts_pattern(p, p.i)
+    }
+    if bare {
+        return ast.StmtKind.Return(none)
+    }
+    return ast.StmtKind.Return(try expr(mut p, 0))
+}
+
+fn binding(mut p: Parser) -> ast.StmtKind ! errors.Error {
+    let t = try p.advance()
+    if p.is(.Mut) {
+        fail p.error("A changeable variable starts with `var`.", "Write `var x = value`.")
+    }
+    if p.is(.Discard) {
+        fail p.error("`_` throws away a value.", "Write `_ = value` without `let` or `var`.")
+    }
+    let name = try p.name("variable")
+    let type = try optional_type(mut p, .Colon)
+    _ = try p.need(.Equal, "=", "Give the variable a starting value with `=`.")
+    return ast.StmtKind.Let(take name, t.tag == Tag.Var, take type, try expr(mut p, 0))
+}
+
+fn statement(mut p: Parser) -> ast.StmtKind ! errors.Error {
+    let t = p.current()
+    if p.is(.Let) or p.is(.Var) {
+        return try binding(mut p)
+    }
+    if try p.eat(.Discard) {
+        _ = try p.need(.Equal, "=", "Write `_ = value` to throw a result away.")
+        return ast.StmtKind.Drop(try expr(mut p, 0))
+    }
+    if p.is(.If) {
+        return ast.StmtKind.If(try branch(mut p, false))
+    }
+    if try p.eat(.While) {
+        let test = try condition(mut p)
+        return ast.StmtKind.While(take test, try block(mut p))
+    }
+    if try p.eat(.For) {
+        return try for_loop(mut p)
+    }
+    if try p.eat(.Together) {
+        return try tasks(mut p)
+    }
+    if try p.eat(.Wild) {
+        return ast.StmtKind.Wild(try block(mut p))
+    }
+    if exits(t.tag) {
+        return try leave(mut p)
+    }
+    if try p.eat(.Assert) {
+        let start = p.current()
+        let cond = try expr(mut p, 0)
+        let end = p.previous().end
+        if p.layout {
+            p.marks[start.mark].verbatim = end
+        }
+        return ast.StmtKind.Assert(cond, p.source[start.start..end].copy())
+    }
+    let place = try expr(mut p, 0)
+    if not p.ended() and (p.is(.Equal) or p.is(.Assign)) {
+        let op = try p.advance()
+        match p.tree.exprs[place.id].kind {
+            .Name(_) | .Dot(_, _) | .Index(_, _) => {}
+            _ => fail p.problem(
+                t,
+                "This is not a place that can change.",
+                "Assign to a variable, a field or a list or map slot."
+            )
+        }
+        return ast.StmtKind.Set(p.raw(op), place, try expr(mut p, 0))
+    }
+    return ast.StmtKind.Do(place)
+}
+
+fn text_parts(mut p: Parser) -> List[ast.Part] ! errors.Error {
+    _ = try p.advance()
+    var parts: List[ast.Part] = []
+    while not (try p.eat(.EndQuote)) {
+        if try p.eat(.Text) {
+            let part = p.values.pop() else trap("missing text")
+            match take part {
+                .Text(s) => parts.push(.Text(take s))
+                _ => trap("expected text")
+            }
+        } else {
+            let brace = try p.need(.Open, "#open", "Add `#open` here.")
+            if p.is(.Close) {
+                fail p.problem(
+                    brace,
+                    "The braces in this string are empty.",
+                    "Put an expression between them, or use `{{{{}}}}` for plain braces."
+                )
+            }
+            parts.push(.Value(try expr(mut p, 0)))
+            if not (try p.eat(.Close)) {
+                fail p.error(
+                    "The expression in this string needs a closing brace.",
+                    "Add `}}` just after the expression."
+                )
+            }
+        }
+    }
+    if parts.is_empty() {
+        parts.push(.Text(""))
+    }
+    return parts
+}
+
+// Keep exact decimal digits so the checker can choose a type later.
+fn integer(raw: Str) -> Str {
+    var base = 10
+    if raw.starts_with("0x") {
+        base = 16
+    }
+    if raw.starts_with("0b") {
+        base = 2
+    }
+    var i = if base == 10 {
+        0
+    } else {
+        2
+    }
+    while i < raw.len() and (raw[i] == '0' or raw[i] == '_') {
+        i += 1
+    }
+    if i == raw.len() {
+        return "0"
+    }
+    if base == 10 {
+        if raw.contains("_") {
+            return raw[i..].replace("_", "")
+        }
+        return raw[i..].copy()
+    }
+    var digits: List[Int] = []
+    for b in raw[i..] {
+        if b == '_' {
+            continue
+        }
+        var carry = hex(b)
+        for mut d in digits {
+            let n = d * base + carry
+            d = n % 10
+            carry = n / 10
+        }
+        while carry > 0 {
+            digits.push(carry % 10)
+            carry /= 10
+        }
+    }
+    digits.reverse()
+    var out = ""
+    for d in digits {
+        out.push_byte(U8(48 + d))
+    }
+    return out
+}
+
+fn literal(mut p: Parser) -> ast.Expr? ! errors.Error {
+    let t = p.current()
+    if t.tag == Tag.Quote {
+        let parts = try text_parts(mut p)
+        return p.tree.add(t.at, .Text(take parts))
+    }
+    if try p.eat(.Integer) {
+        let digits = integer(p.source[t.start..t.end])
+        return p.tree.add(t.at, .Int(take digits))
+    }
+    if p.is(.Byte) or p.is(.Decimal) {
+        _ = try p.advance()
+        let value = p.values.pop() else trap("missing literal")
+        match value {
+            .Decimal(n) => return p.tree.add(t.at, .Float(n))
+            .Byte(n) => return p.tree.add(t.at, .Byte(n))
+            _ => trap("expected a byte or a float")
+        }
+    }
+    if p.is(.True) or p.is(.False) {
+        _ = try p.advance()
+        return p.tree.add(t.at, .Bool(t.tag == Tag.True))
+    }
+    return none
+}
+
+fn pattern_literal(mut p: Parser) -> ast.Expr ! errors.Error {
+    if p.is(.Minus) and (p.next(.Integer) or p.next(.Decimal)) {
+        let t = try p.advance()
+        if p.layout {
+            p.marks[t.mark].prefix = true
+        }
+        let value = try literal(mut p) else trap("expected a number")
+        return p.tree.add(t.at, .Un("-", value))
+    }
+    return try literal(mut p) else fail p.error(
+        "Expected a pattern here.",
+        "Try a literal, a name, `.Variant`, `none` or `_`."
+    )
+}
+
+fn pattern(mut p: Parser) -> ast.PatKind ! errors.Error {
+    if try p.eat(.Discard) {
+        return ast.PatKind.Any
+    }
+    if try p.eat(.None) {
+        return ast.PatKind.None
+    }
+    if try p.eat(.Dot) {
+        if p.layout {
+            p.marks[p.previous().mark].prefix = true
+        }
+        let name = try p.upper("variant")
+        if not p.is(.Paren) {
+            return ast.PatKind.Variant(take name, none)
+        }
+        let open = try p.begin(.Paren)
+        var binds: List[Str?] = []
+        while try p.more(open) {
+            if try p.eat(.Discard) {
+                binds.push(none)
+            } else {
+                binds.push(try p.name("name"))
+            }
+        }
+        return ast.PatKind.Variant(take name, take binds)
+    }
+    if p.is(.Name) {
+        return ast.PatKind.Name(try p.name("name"))
+    }
+    let from = try pattern_literal(mut p)
+    if p.is(.Range) or p.is(.Inclusive) {
+        let t = try p.advance()
+        return ast.PatKind.Range(from, try pattern_literal(mut p), t.tag == Tag.Inclusive)
+    }
+    return ast.PatKind.Lit(from)
+}
+
+fn choice(mut p: Parser, minimum: Int) -> List[ast.Stmt] ! errors.Error {
+    if p.is(.Brace) {
+        return try block(mut p)
+    }
+    let t = p.current()
+    let kind = if exits(t.tag) {
+        try leave(mut p)
+    } else {
+        ast.StmtKind.Do(try expr(mut p, minimum))
+    }
+    return [ast.Stmt(at: t.at, kind: take kind)]
+}
+
+fn read_match(mut p: Parser) -> ast.ExprKind ! errors.Error {
+    let on = try header(mut p)
+    let open = try p.need(.Brace, "{{", "Put the patterns inside `match value {{ ... }}`.")
+    var arms: List[ast.Arm] = []
+    while not p.is(.EndBrace) and not p.is(.End) {
+        let at = p.current().at
+        p.start()
+        var pats: List[ast.Pattern] = []
+        while true {
+            let pos = p.current().at
+            pats.push(ast.Pattern(at: pos, kind: try pattern(mut p)))
+            if not (try p.eat(.Bar)) {
+                break
+            }
+        }
+        _ = try p.need(.Gives, "=>", "Separate the pattern and its result with `=>`.")
+        let outer = p.arm
+        p.arm = p.groups.len()
+        let body = try choice(mut p, 0)
+        p.arm = outer
+        arms.push(ast.Arm(at: at, pats: take pats, body: take body))
+        _ = try p.eat(.Comma)
+    }
+    try p.close(open)
+    return ast.ExprKind.Match(on, take arms)
+}
+
+// A dot after an arm's result can start the next pattern, even on one line.
+fn starts_pattern(p: Parser, i: Int) -> Bool {
+    if p.arm != p.groups.len() or p.tag(i) != Tag.Dot or p.tag(i + 1) != Tag.Upper {
+        return false
+    }
+    var j = i + 2
+    if p.tag(j) == Tag.Paren {
+        j += 1
+        while j < p.tokens.len() {
+            let t = p.tokens[j]
+            let c = peek(p.source, t.start)
+            if not (c >= 'a' and c <= 'z') and t.tag != Tag.Discard and t.tag != Tag.Comma {
+                break
+            }
+            j += 1
+        }
+        if p.tag(j) != Tag.EndParen {
+            return false
+        }
+        j += 1
+    }
+    return p.tag(j) == Tag.Gives or p.tag(j) == Tag.Bar
+}
+
+fn collection(mut p: Parser) -> ast.ExprKind ! errors.Error {
+    let open = try p.advance()
+    if try p.eat(.Colon) {
+        try p.close(open)
+        return ast.ExprKind.MapLit([])
+    }
+    var items: List[ast.Expr] = []
+    var pairs: List[ast.Entry] = []
+    while try p.more(open) {
+        let key = try expr(mut p, 0)
+        if not pairs.is_empty() or (items.is_empty() and p.is(.Colon)) {
+            _ = try p.need(.Colon, ":", "Put `:` between a map key and its value.")
+            pairs.push(ast.Entry(key: key, value: try expr(mut p, 0)))
+        } else {
+            items.push(key)
+        }
+    }
+    if not pairs.is_empty() {
+        return ast.ExprKind.MapLit(take pairs)
+    }
+    return ast.ExprKind.List(take items)
+}
+
+fn lambda(mut p: Parser) -> ast.ExprKind ! errors.Error {
+    let open = try p.begin(.Paren)
+    var names: List[Str] = []
+    while try p.more(open) {
+        names.push(try p.name("parameter"))
+    }
+    _ = try p.need(.Gives, "=>", "Write a function value like `fn(a, b) => a < b`.")
+    return ast.ExprKind.Lambda(take names, try expr(mut p, 0))
+}
+
+fn prefix(mut p: Parser) -> ast.ExprKind ! errors.Error {
+    let t = p.current()
+    if try p.eat(.None) {
+        return ast.ExprKind.None
+    }
+    if p.is(.Bracket) {
+        return try collection(mut p)
+    }
+    if p.is(.If) {
+        return ast.ExprKind.IfVal(try branch(mut p, true))
+    }
+    if try p.eat(.Match) {
+        return try read_match(mut p)
+    }
+    if try p.eat(.Fn) {
+        return try lambda(mut p)
+    }
+    if try p.eat(.Dot) {
+        if p.layout {
+            p.marks[t.mark].prefix = true
+        }
+        return ast.ExprKind.Variant(try p.upper("variant"))
+    }
+    if p.is(.Minus) or p.is(.Tilde) or p.is(.Not) {
+        _ = try p.advance()
+        if p.layout and t.tag != Tag.Not {
+            p.marks[t.mark].prefix = true
+        }
+        let minimum = if t.tag == Tag.Not {
+            5
+        } else {
+            12
+        }
+        return ast.ExprKind.Un(p.raw(t), try expr(mut p, minimum))
+    }
+    if try p.eat(.Take) {
+        return ast.ExprKind.Take(try expr(mut p, 12))
+    }
+    if try p.eat(.Mut) {
+        return ast.ExprKind.Mut(try expr(mut p, 12))
+    }
+    if try p.eat(.Try) {
+        return ast.ExprKind.Try(try expr(mut p, 12))
+    }
+    if p.is(.Upper) or (
+        p.next(.Dot) and p.tag(p.i + 2) == Tag.Upper and p.source[t.start] >= 'a' and p.source[
+            t.start
+        ] <= 'z' and not starts_pattern(p, p.i + 1)
+    ) {
+        return ast.ExprKind.TypeRef(try read_type(mut p))
+    }
+    if try p.eat(.Name) {
+        return ast.ExprKind.Name(p.raw(t))
+    }
+    if p.is(.Bang) {
+        fail p.error("`!` marks a function that can fail.", "Write `not x` to reverse a Bool.")
+    }
+    if p.is(.Amp) {
+        fail p.error(
+            "Magic passes values without a pointer.",
+            "Pass `x` to read it, or `mut x` to change it."
+        )
+    }
+    fail p.error("Expected a value here.", "Write a name, a literal or a call like `f()`.")
+}
+
+fn atom(mut p: Parser) -> ast.Expr ! errors.Error {
+    let t = p.current()
+    if let value = try literal(mut p) {
+        return value
+    }
+    if try p.eat(.Paren) {
+        if try p.eat(.EndParen) {
+            return p.tree.add(t.at, .Unit)
+        }
+        try p.check_open(t)
+        let value = try expr(mut p, 0)
+        try p.close(t)
+        return value
+    }
+    let kind = try prefix(mut p)
+    return p.tree.add(t.at, take kind)
+}
+
+fn index_arg(mut p: Parser) -> ast.Expr ! errors.Error {
+    if p.is(.Fn) or (p.is(.Paren) and p.next(.EndParen)) {
+        let at = p.current().at
+        let type = try read_type(mut p)
+        return p.tree.add(at, .TypeRef(take type))
+    }
+    return try expr(mut p, 0)
+}
+
+fn index(mut p: Parser, of: ast.Expr) -> ast.ExprKind ! errors.Error {
+    let open = try p.begin(.Bracket)
+    try p.check_open(open)
+    var from: ast.Expr? = none
+    if not p.is(.Range) and not p.is(.Inclusive) {
+        from = try index_arg(mut p)
+    }
+    if p.is(.Range) or p.is(.Inclusive) {
+        let range = try p.advance()
+        var to: ast.Expr? = none
+        if not p.is(.EndBracket) {
+            to = try expr(mut p, 0)
+        }
+        try p.close(open)
+        return ast.ExprKind.Slice(of, from, to, range.tag == Tag.Inclusive)
+    }
+    var args = [from else trap("missing index")]
+    while (try p.eat(.Comma)) and not p.is(.EndBracket) {
+        args.push(try index_arg(mut p))
+    }
+    try p.close(open)
+    return ast.ExprKind.Index(of, take args)
+}
+
+fn call(mut p: Parser, of: ast.Expr) -> ast.ExprKind ! errors.Error {
+    let open = try p.begin(.Paren)
+    var args: List[ast.Arg] = []
+    while try p.more(open) {
+        var name: Str? = none
+        if p.next(.Colon) {
+            name = try p.name("argument")
+            _ = try p.advance()
+        }
+        args.push(ast.Arg(name: take name, value: try expr(mut p, 0)))
+    }
+    return ast.ExprKind.Call(of, take args)
+}
+
+fn fallback(mut p: Parser, of: ast.Expr) -> ast.ExprKind ! errors.Error {
+    var name: Str? = none
+    if p.header != p.groups.len() and p.is(.Paren) and p.next(.Name) and p.tag(p.i + 2) == Tag.EndParen and p.tag(
+        p.i + 3
+    ) == Tag.Brace {
+        _ = try p.advance()
+        name = try p.name("name")
+        _ = try p.advance()
+    }
+    return ast.ExprKind.Else(of, take name, try choice(mut p, 2))
+}
+
+fn expr(mut p: Parser, minimum: Int) -> ast.Expr ! errors.Error {
+    try p.enter()
+    var left = try atom(mut p)
+    var compared = false
+    while not p.ended() {
+        let t = p.current()
+        if p.is(.Paren) {
+            let kind = try call(mut p, left)
+            left = p.tree.add(t.at, take kind)
+        } else if p.is(.Bracket) {
+            let kind = try index(mut p, left)
+            left = p.tree.add(t.at, take kind)
+        } else if p.is(.Dot) {
+            if starts_pattern(p, p.i) {
+                break
+            }
+            _ = try p.advance()
+            let name = if p.is(.Upper) {
+                try p.upper("field")
+            } else {
+                try p.name("field or method")
+            }
+            left = p.tree.add(t.at, .Dot(left, take name))
+        } else {
+            let level = precedence(t.tag)
+            if level == 0 or level < minimum {
+                break
+            }
+            if level == 5 {
+                if compared {
+                    fail p.error(
+                        "Comparisons cannot be chained.",
+                        "Join two comparisons with `and`, like `a < b and b < c`."
+                    )
+                }
+                compared = true
+            }
+            _ = try p.advance()
+            if t.tag == Tag.Else {
+                let kind = try fallback(mut p, left)
+                left = p.tree.add(t.at, take kind)
+            } else {
+                let right = try expr(mut p, level + 1)
+                let op = p.raw(t)
+                left = p.tree.add(t.at, .Bin(take op, left, right))
+            }
+        }
+    }
+    p.depth -= 1
+    return left
+}
+
+test "multiplication binds more tightly than addition" {
+    let tree = parse("const x = 1 + 2 * 3", "sample") else trap("parse failed")
+    match tree.exprs[4].kind {
+        .Bin(op, _, right) => {
+            assert op == "+"
+            match tree.exprs[right.id].kind {
+                .Bin(inner, _, _) => {
+                    assert inner == "*"
+                }
+                _ => trap("expected multiplication")
+            }
+        }
+        _ => trap("expected addition")
+    }
+}
+
+test "an error includes the original file and the insertion point" {
+    let tree = parse("fn f() {{\n    let a\n    return\n}}", "missing") else (e) {
+        assert e.file == "missing"
+        assert e.at == ast.Pos(line: 2, col: 10)
+        assert e.message == "Expected `=` here."
+        return
+    }
+    trap("accepted {tree.file}")
+}
+
+test "integer literals stay exact until the checker picks a type" {
+    assert integer("0x1_0000_0000_0000_0000") == "18446744073709551616"
+    assert integer("0b0_010") == "2"
+    assert integer("0_0_1") == "1"
+}

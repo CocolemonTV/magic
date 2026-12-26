@@ -1,0 +1,167 @@
+use parse
+use errors
+
+struct Piece {
+    mark: parse.Mark
+    space: Bool
+    blank: Bool
+    hard: Bool
+    width: Int = 0
+}
+
+struct Group {
+    index: Int
+    width: Int
+    breaks: Int
+}
+
+fn opens(tag: parse.Tag) -> Bool = tag == parse.Tag.Paren or tag == parse.Tag.Bracket
+
+fn closes(tag: parse.Tag) -> Bool = tag == parse.Tag.EndParen or tag == parse.Tag.EndBracket
+
+fn space(a: parse.Mark, b: parse.Mark) -> Bool {
+    if b.tag == parse.Tag.Comment {
+        return true
+    }
+    if a.tag == parse.Tag.Minus and b.tag == parse.Tag.Minus {
+        return true
+    }
+    if b.tight or a.prefix {
+        return false
+    }
+    match a.tag {
+        .Paren | .Bracket | .Open | .Quote | .Text | .Close | .Dot | .Range | .Inclusive => return false
+        _ => {}
+    }
+    match b.tag {
+        .EndParen | .EndBracket | .Close | .EndQuote | .Open | .Text | .Comma | .Colon | .Question | .Range | .Inclusive => return false
+        .Dot => return b.prefix
+        _ => return a.tag != parse.Tag.Brace or b.tag != parse.Tag.EndBrace
+    }
+}
+
+// Measure groups once so the line writer never has to look ahead.
+fn prepare(s: Str, marks: List[parse.Mark]) -> List[Piece] {
+    var pieces: List[Piece] = []
+    var groups: List[Group] = []
+    var width = 0
+    var breaks = 0
+    var i = 0
+    var prev = parse.Mark(tag: .End, line: 1, start: 0, end: 0)
+    while i < marks.len() {
+        var t = marks[i]
+        let blank = i > 0 and t.line > prev.line + 1
+        // Assertion messages contain the exact source, including comments.
+        if t.verbatim > 0 {
+            while i + 1 < marks.len() and marks[i + 1].start < t.verbatim {
+                i += 1
+            }
+            t.end = marks[i].end
+            t.line = marks[i].line
+            t.tag = parse.Tag.Name
+            t.tight = false
+        }
+        let gap = not pieces.is_empty() and space(prev, t)
+        let hard = t.boundary or t.own or prev.tag == parse.Tag.Comment or (
+            t.tag == parse.Tag.EndBrace and prev.tag != parse.Tag.Brace
+        )
+        if hard {
+            breaks += 1
+        }
+        if gap {
+            width += 1
+        }
+        if opens(t.tag) {
+            groups.push(Group(index: pieces.len(), width: width, breaks: breaks))
+        }
+        width += errors.width(s[t.start..t.end])
+        if closes(t.tag) {
+            let group = groups.pop() else trap("missing group")
+            pieces[group.index].width = if breaks == group.breaks {
+                width - group.width
+            } else {
+                101
+            }
+        }
+        pieces.push(Piece(mark: t, space: gap, blank: blank, hard: hard))
+        prev = t
+        i += 1
+    }
+    return pieces
+}
+
+pub fn fmt(s: Str, file: Str) -> Str ! errors.Error {
+    let marks = try parse.layout(s, file)
+    var groups: List[Bool] = []
+    var indent = 0
+    var prev = parse.Tag.End
+    var line = ""
+    var out = ""
+    for piece in prepare(s, marks) {
+        let t = piece.mark
+        let close = closes(t.tag)
+        let split = groups.last() else false
+        if close or t.tag == parse.Tag.EndBrace {
+            _ = groups.pop()
+            if split or t.tag == parse.Tag.EndBrace {
+                indent -= 1
+            }
+        }
+        let wrap = split and (close or prev == parse.Tag.Comma or opens(prev))
+        if piece.hard or (wrap and t.tag != parse.Tag.Comment) {
+            if not line.is_empty() {
+                out += line
+                out += "\n"
+                line.clear()
+            }
+            if piece.blank and not out.is_empty() {
+                out += "\n"
+            }
+        }
+        if line.is_empty() {
+            let extra = prev == parse.Tag.Comment and not t.boundary and not t.own and not close and not split and t.tag != parse.Tag.EndBrace
+            line += "    ".repeat(
+                indent + (
+                    if extra {
+                        1
+                    } else {
+                        0
+                    }
+                )
+            )
+        } else if piece.space {
+            line += " "
+        }
+        if opens(t.tag) {
+            let multiline = piece.width > 2 and errors.width(line) + piece.width > 100
+            groups.push(multiline)
+            if multiline {
+                indent += 1
+            }
+        }
+        if t.tag == parse.Tag.Brace {
+            groups.push(false)
+            indent += 1
+        }
+        line += s[t.start..t.end]
+        prev = t.tag
+    }
+    if not line.is_empty() {
+        out += line
+        out += "\n"
+    }
+    return out
+}
+
+test "assertions keep their spelling" {
+    let source = "fn f(){{assert  a+ b==  c}}"
+    let output = fmt(source, "f") else trap("format failed")
+    assert output == "fn f() {{\n    assert a+ b==  c\n}}\n"
+}
+
+test "a wide group wraps and keeps a trailing comment" {
+    let s = "a".repeat(94)
+    let source = "const x=f({s},1)// ok"
+    let output = fmt(source, "f") else trap("format failed")
+    assert output == "const x = f(\n    {s},\n    1\n) // ok\n"
+}
