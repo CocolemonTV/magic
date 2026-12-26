@@ -423,6 +423,9 @@ static inline char *m_cstr(MStr s, MAt at) {
 }
 
 static bool m_number(MStr s, int64_t *i, double *f, MAt at) {
+    // C would also take spaces in front, hex, inf and nan.
+    for (int64_t k = 0; k < s.len; k++)
+        if (!memchr("+-.0123456789eE", s.ptr[k], 15)) return false;
     char *p = m_cstr(s, at), *end;
     errno = 0;
     if (i) *i = strtoll(p, &end, 10);

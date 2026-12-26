@@ -58,7 +58,7 @@ There are no pointers or references. A value lives in one variable, one field or
 
 A method's receiver needs no word at the call: `list.push(1)` changes `list`, so `list` must be changeable. A method with `take self` is called `(take x).method()`.
 
-**No overlap.** In one call, a `mut` argument (or `mut self` receiver) may not overlap any other argument. `f(mut a, a)`, `f(mut a.x, a)`, `f(mut a[i], mut a[j])` and `list.push(list[0].len())`: the last one is fine, because its argument is a plain fresh value; the others are errors. Two paths overlap when they start at the same variable and one is a prefix of the other, or they differ only in an index. `a.x` and `a.y` don't overlap.
+**No overlap.** In one call, a `mut` argument (or `mut self` receiver) may not overlap any other argument. `f(mut a, a)`, `f(mut a.x, a)`, `f(mut a[i], mut a[j])` and `list.push(list[0].len())`: the last one is fine, because its argument is a plain fresh value; the others are errors when `a` owns memory. A number, `Bool` or other plain value that is only read is copied first, so it never overlaps. Two paths overlap when they start at the same variable and one is a prefix of the other, or they differ only in an index. `a.x` and `a.y` don't overlap.
 
 **Nothing moves under a view.** Arguments and operands run left to right. Once a view of an owning value or a `mut` argument has been worked out, nothing later in the same call or expression may change or take the variable it starts from: `both(names[0], grow(mut names))` is an error. In `place = value` the value is worked out first, then the place.
 
@@ -78,7 +78,7 @@ One file is one module. `use shapes` loads `shapes.magic` from the same folder, 
 
 Items: `use`, `fn`, `struct`, `enum`, `const`, `test`, `extern fn`. Order doesn't matter. `pub` goes in front.
 
-Newlines end statements, and a line holds one statement: `{ return x }` fits on a line, two of them don't. A line continues when it ends inside `(` or `[`, or after a binary operator, comma or `=`, or when the next line starts with `.`. There are no semicolons. Comments are `//`, and `///` documents the item below.
+Newlines end statements, and a line holds one statement: `{ return x }` fits on a line, two of them don't. A line continues when it ends inside `(` or `[`, or after a binary operator, comma or `=`, or when the next line starts with `.`, or before the `->` or `!` of a function's signature. There are no semicolons. Comments are `//`, and `///` documents the item below.
 
 **Names are checked:** types and variants start with a capital, everything else with a small letter. `const` may be ALL_CAPS. An inner block may reuse a name (`if let port = port { }`), the same block may not. An unused variable, `use` or result of type `T?`/failing call is an error; `_` throws a value away (`_ = f()`). `_` also works as a loop name and as a parameter name.
 
@@ -200,9 +200,9 @@ trapped: index 5 is past the end of a list of 3
 **Anywhere:** `print(x)` (adds a newline), `write(x)` (doesn't), `print_err(x)`, `trap(s)`, `assert cond`, `min(a, b)`, `max(a, b)`, `abs(x)`, `sqrt sin cos tan atan2 exp ln pow floor ceil round`, `args() -> List[Str]` (without the program's name), `exit(code)`, `clock() -> Float` (seconds, only for measuring), `read_line() -> Str?`, `read_all() -> Str`, `read_file(path) -> Str ! IoError`, `write_file(path, text) ! IoError`.
 `enum IoError { NotFound(path: Str)  Denied(path: Str)  Other(path: Str, why: Str) }`
 
-**Files and programs:** `is_file(path) -> Bool`, `list_folder(path) -> List[Str] ! IoError` (names, sorted), `make_folder(path) ! IoError` (fine if it is there), `remove_file(path) ! IoError`, `append_file(path, text) ! IoError`, `run(program, args) -> Int ! IoError` (its exit code; `args` is a `List[Str]`, no shell in between, shares the terminal), `env(name) -> Str?`. A zero byte in a path gives `IoError.Other`.
+**Files and programs:** `is_file(path) -> Bool`, `list_folder(path) -> List[Str] ! IoError` (names, sorted), `make_folder(path) ! IoError` (fine if it is there), `remove_file(path) ! IoError`, `append_file(path, text) ! IoError`, `run(program, args) -> Int ! IoError` (its exit code, or 128 plus the signal that stopped it; `args` is a `List[Str]`, no shell in between, shares the terminal), `env(name) -> Str?`. A zero byte in a path gives `IoError.Other`.
 
-**Str:** `len is_empty contains(s) starts_with(s) ends_with(s) find(s) -> Int? · trim()` *view* `· split(sep) -> List[Str] · lines() -> List[Str] · upper lower repeat(n) replace(a, b) · to_int() -> Int? · to_float() -> Float? · copy · push(s) · push_byte(b) · push_char(code)` (a Unicode code point as UTF-8, traps when there is no such character) ` · clear · reserve(n)`
+**Str:** `len is_empty contains(s) starts_with(s) ends_with(s) find(s) -> Int? · trim()` *view* `· split(sep) -> List[Str] · lines() -> List[Str] · upper lower repeat(n) replace(a, b) · to_int() -> Int? · to_float() -> Float? · copy · push(s) · push_byte(b) · push_char(code)` (a Unicode code point as UTF-8, traps when there is no such character) ` · clear · reserve(n)`. `trim` removes ASCII spaces, and `upper` and `lower` change ASCII letters only. `to_int` and `to_float` read plain decimal numbers (`-17`, `2.5`, `1e9`) and give `none` for anything else: spaces, hex, or a number that doesn't fit.
 
 **List[T]:** `len is_empty · push(take x) · pop() -> T? · insert(i, take x) · remove(i) -> T · clear · reserve(n) · swap(i, j) · reverse · sort() · sort_by(fn(T, T) -> Bool) · contains(x) · find(x) -> Int? · join(sep) -> Str` (for `List[Str]`) `· first() last() get(i) -> T?` *view* `· copy`. `xs[a..b]` is a view of part of a list. `List.filled(n, x)` makes `n` copies.
 

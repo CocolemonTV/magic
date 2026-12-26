@@ -1,0 +1,15 @@
+[5] 5 5.0
+[+5] 5 5.0
+[-0] 0 -0.0
+[ 5] none none
+[5 ] none none
+[] none none
+[-] none none
+[0x10] none none
+[1e3] none 1000.0
+[9223372036854775808] none 9.223372036854776e+18
+[.5] 0.5
+[1e999] none
+[inf] none
+[nan] none
+[1.2.3] none

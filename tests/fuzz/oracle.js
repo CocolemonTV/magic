@@ -1,29 +1,48 @@
 // A second opinion on what a program prints. It walks the tree from parse.js with the simplest possible idea of a value:
-// everything is a deep copy, always. It knows nothing about check.js or emit.js, and only covers what make.js writes.
+// everything is a deep copy, always. It knows nothing about check.js or emit.js. It covers what make.js writes and what people
+// try on the website, and throws on anything else instead of guessing.
 import { parse } from '../../boot/parse.js';
 
 const clone = v => v === null || typeof v !== 'object' ? v : v.list ? { list: v.list.map(clone) } : v.map ? { map: new Map([...v.map].map(([k, [a, b]]) => [k, [clone(a), clone(b)]])) } : { ...v, f: v.f.map(([n, x]) => [n, clone(x)]) };
-const text = (v, inside) => v === null ? 'none' : typeof v === 'string' ? inside ? `"${v}"` : v : typeof v !== 'object' ? String(v) : v.list ? `[${v.list.map(x => text(x, true)).join(', ')}]`
+const text = (v, inside) => v === null ? 'none' : typeof v === 'string' ? inside ? `"${v.replace(/[\\"]/g, '\\$&').replace(/\n/g, '\\n').replace(/\t/g, '\\t').replace(/\r/g, '\\r')}"` : v : typeof v !== 'object' ? String(v) : v.list ? `[${v.list.map(x => text(x, true)).join(', ')}]`
   : v.map ? v.map.size ? `[${[...v.map.values()].map(([k, x]) => `${text(k, true)}: ${text(x, true)}`).join(', ')}]` : '[:]' : v.f.length ? `${v.name}(${v.f.map(([n, x]) => `${n}: ${text(x, true)}`).join(', ')})` : v.name;
 const same = (a, b) => text(a, true) === text(b, true), trap = why => { throw { trap: why }; }, fit = n => n > 9223372036854775807n || n < -9223372036854775808n ? trap('overflow') : n;
 
-/** → { out: [lines], end: 'ok' | 'trap' | 'failed', why } */
-export function expected(src) {
+const unknown = what => { throw new Error(`the oracle doesn't know ${what}`); };
+const PLAIN = new Set(['Int', 'Bool', 'Str', 'List', 'Map']);
+/** Throws on anything that would print something else than the real thing does. */
+function known(n, mine) {
+  if (Array.isArray(n)) { for (const x of n) known(x, mine); return; } if (!n || typeof n !== 'object') return;
+  if (n.k === 'TName' && (n.mod || !PLAIN.has(n.name) && !mine.has(n.name)) || n.k === 'Wild' || n.k === 'Extern' || n.k === 'Byte' || n.k === 'Float' || n.k === 'Use') unknown(n.name ?? n.k);
+  if (n.k === 'Text' && n.parts.some(p => typeof p === 'string' && /[^\x00-\x7f]/.test(p))) unknown('letters outside ASCII');
+  if ((n.k === 'Struct' || n.k === 'Enum') && n.fns.some(f => f.name === 'drop' || f.name === 'text')) unknown('drop and text');
+  for (const key in n) if (key !== 'at' && key !== 'doc') known(n[key], mine);
+}
+function sum(op, a, b) {
+  const not0 = n => n === 0n ? trap('zero') : n;
+  switch (op) { case '+': return typeof a === 'string' ? a + b : fit(a + b); case '-': return fit(a - b); case '*': return fit(a * b); case '/': return fit(a / not0(b)); case '%': return a % not0(b);
+    case '==': return same(a, b); case '!=': return !same(a, b); case '<': return a < b; case '>': return a > b; case '<=': return a <= b; case '>=': return a >= b; } throw new Error(op);
+}
+
+/** → { out: [lines], end: 'ok' | 'trap' | 'failed', why }. careful: for programs make.js didn't write. */
+export function expected(src, careful) {
   const file = parse(src, 'x.magic'), fns = new Map(), types = new Map(), variants = new Map(), out = []; let steps = 0;
   for (const i of file.items) { if (i.k === 'Fn') fns.set(i.name, i); if (i.k === 'Struct') types.set(i.name, i); if (i.k === 'Enum') { types.set(i.name, i); for (const v of i.variants) variants.set(v.name, v); } }
+  if (careful) known(file.items, new Set([...types.keys(), ...file.items.flatMap(i => [...i.generics ?? [], ...(i.fns ?? []).flatMap(f => f.generics ?? [])]).map(g => g.name ?? g)]));
+  const consts = new Map(); for (const i of file.items) if (i.k === 'Const') consts.set(i.name, { get: () => value(i.value, []) });
 
   function call(f, args, self) {
     const env = [new Map()]; if (++steps > 200_000) throw new Error('the oracle got lost'); if (f.self) env[0].set('self', self); f.params.forEach((p, i) => env[0].set(p.name, args[i]));
     if (f.short) return value(f.short, env); try { block(f.body, env); } catch (e) { if ('ret' in e) return e.ret; throw e; } return null;
   }
   const cell = v => ({ v, get() { if (this.gone) throw new Error('read something that was given away'); return this.v; }, set(x) { this.v = x; this.gone = false; } });
-  const find = (name, env) => { for (let i = env.length; i--;) if (env[i].has(name)) return env[i].get(name); throw new Error(`no ${name}`); };
+  const find = (name, env) => { for (let i = env.length; i--;) if (env[i].has(name)) return env[i].get(name); if (consts.has(name)) return consts.get(name); throw new Error(`no ${name}`); };
   /** Where something lives, or null when it's a new value. */
   function place(n, env) {
     if (n.k === 'Name' && !fns.has(n.name)) return find(n.name, env); if (n.k !== 'Dot' && n.k !== 'Index' || n.of.k === 'TypeRef') return null;
     const up = place(n.of, env) ?? cell(value(n.of, env));
     if (n.k === 'Dot') { const slot = up.get().f?.find(f => f[0] === n.name); return slot && { get: () => up.get().f.find(f => f[0] === n.name)[1], set: v => { up.get().f.find(f => f[0] === n.name)[1] = v; } }; }
-    const at = value(n.args[0], env), on = up.get(); if (typeof on === 'string') return cell(on.charCodeAt(Number(at)));
+    const at = value(n.args[0], env), on = up.get(); if (typeof on === 'string') unknown('bytes of a text');
     if (on.map) { const k = text(at, true); return { get: () => (up.get().map.get(k) ?? trap('missing key'))[1], set: v => { const m = up.get().map; m.set(k, [m.get(k)?.[0] ?? at, v]); } }; }
     const i = Number(at); const ok = () => { const l = up.get().list; if (i < 0 || i >= l.length) trap('index'); return l; }; return { get: () => ok()[i], set: v => { ok()[i] = v; } };
   }
@@ -45,17 +64,17 @@ export function expected(src) {
   }
   function bin(n, env) {
     const a = value(n.l, env); if (n.op === 'and') return a && value(n.r, env); if (n.op === 'or') return a || value(n.r, env); const b = value(n.r, env);
-    switch (n.op) { case '+': return typeof a === 'string' ? a + b : fit(a + b); case '-': return fit(a - b); case '*': return fit(a * b); case '/': return b === 0n ? trap('zero') : a / b; case '%': return b === 0n ? trap('zero') : a % b;
-      case '==': return same(a, b); case '!=': return !same(a, b); case '<': return a < b; case '>': return a > b; case '<=': return a <= b; case '>=': return a >= b; } throw new Error(n.op);
+    return sum(n.op, a, b);
   }
   function invoke(n, env) {
     const f = n.of, arg = i => value(n.args[i].value, env);
     const pass = ps => n.args.map((a, i) => ps[i].mode === 'mut' ? place(a.value.of, env) : cell(value(a.value, env)));
     if (f.k === 'Name') {
-      if (f.name === 'print') { out.push(text(arg(0))); return null; } if (f.name === 'trap') trap(arg(0)); const fn = fns.get(f.name); return call(fn, pass(fn.params));
+      if (f.name === 'print') { out.push(text(arg(0))); return null; } if (f.name === 'trap') trap(arg(0));
+      if (!fns.has(f.name)) { if (f.name === 'min' || f.name === 'max') { const [a, b] = [arg(0), arg(1)]; return (f.name === 'min' ? b < a : b > a) ? b : a; } if (f.name === 'abs') { const v = arg(0); return v < 0 ? fit(-v) : v; } unknown(f.name); } const fn = fns.get(f.name); return call(fn, pass(fn.params));
     }
     if (f.k === 'Index') { const fn = fns.get(f.of.name); return call(fn, pass(fn.params)); }
-    if (f.k === 'TypeRef') { const t = types.get(f.type.name); return { name: f.type.name, f: t.fields.map(({ name }) => [name, value(n.args.find(a => a.name === name).value, env)]) }; }
+    if (f.k === 'TypeRef') { const t = types.get(f.type.name); return { name: f.type.name, f: t.fields.map(({ name }) => [name, value(n.args.find(a => a.name === name)?.value ?? t.fields.find(f => f.name === name).value, env)]) }; }
     if (f.k === 'Variant' || f.of.k === 'TypeRef') return { name: f.name, f: variants.get(f.name).fields.map(({ name }, i) => [name, arg(i)]) };
     const on = place(f.of, env) ?? cell(value(f.of, env));
     const o = on.get(), own = types.get(o?.name)?.fns?.find(m => m.name === f.name) ?? [...types.values()].find(t => t.variants?.some(v => v.name === o?.name))?.fns.find(m => m.name === f.name); if (own) return call(own, pass(own.params), on);
@@ -64,7 +83,8 @@ export function expected(src) {
   function method(name, on, a) {
     const o = on.get(), l = o?.list, m = o?.map, i = Number(a[0]), key = () => text(a[0], true);
     if (typeof o === 'string') switch (name) { case 'len': return BigInt(o.length); case 'is_empty': return !o; case 'copy': return o; case 'trim': return o.trim(); case 'upper': return o.toUpperCase(); case 'repeat': return o.repeat(i); case 'push': on.set(o + a[0]); return null;
-      case 'clear': on.set(''); return null; case 'contains': return o.includes(a[0]); case 'starts_with': return o.startsWith(a[0]); case 'split': return { list: o.split(a[0]) }; }
+      case 'clear': on.set(''); return null; case 'contains': return o.includes(a[0]); case 'starts_with': return o.startsWith(a[0]); case 'ends_with': return o.endsWith(a[0]); case 'lower': return o.toLowerCase(); case 'reserve': return null; case 'find': return o.indexOf(a[0]) < 0 ? null : BigInt(o.indexOf(a[0]));
+      case 'push': on.set(o + a[0]); return null; case 'to_int': { const n = o.replace(/^\+(?=\d)/, ''); return /^-?\d+$/.test(n) && BigInt.asIntN(64, BigInt(n)) === BigInt(n) ? BigInt(n) : null; } case 'split': return { list: o.split(a[0]) }; }
     if (name === 'copy') return o;
     if (l) switch (name) { case 'len': return BigInt(l.length); case 'is_empty': return !l.length; case 'push': l.push(a[0]); return null; case 'pop': return l.pop() ?? null; case 'clear': l.length = 0; return null; case 'reverse': l.reverse(); return null;
       case 'first': return l[0] ?? null; case 'last': return l.at(-1) ?? null; case 'get': return i < 0 ? null : l[i] ?? null; case 'contains': return l.some(x => same(x, a[0])); case 'join': return l.join(a[0]); case 'sort': l.sort((x, y) => x < y ? -1 : x > y ? 1 : 0); return null;
@@ -80,7 +100,7 @@ export function expected(src) {
   function match(n, env, want) {
     const v = value(n.on, env);
     for (const arm of n.arms) for (const p of arm.pats) {
-      const hit = p.k === 'PAny' || p.k === 'PNone' && v === null || p.k === 'PName' && true || p.k === 'PVariant' && v?.name === p.name || p.k === 'PLit' && same(v, value(p.value, env)); if (!hit) continue;
+      const hit = p.k === 'PAny' || p.k === 'PNone' && v === null || p.k === 'PName' && true || p.k === 'PVariant' && v?.name === p.name || p.k === 'PLit' && same(v, value(p.value, env)) || p.k === 'PRange' && v >= value(p.from, env) && (p.closed ? v <= value(p.to, env) : v < value(p.to, env)); if (!hit) continue;
       const binds = p.k === 'PName' ? [[p.name, cell(v)]] : (p.binds ?? []).flatMap((b, i) => b ? [[b, cell(v.f[i][1])]] : []); return want ? blockValue(arm.body, env, ...binds) : block(arm.body, env, ...binds);
     } throw new Error('nothing matched');
   }
@@ -92,9 +112,10 @@ export function expected(src) {
   function step(s, env) {
     const top = env.at(-1);
     switch (s.k) {
-      case 'Let': top.set(s.name, cell(value(s.value, env))); return; case 'Drop': value(s.value, env); return; case 'If': branch(s, env); return;
+      case 'Let': top.set(s.name, cell(value(s.value, env))); return; case 'Drop': try { value(s.value, env); } catch (e) { if (!('fail' in e)) throw e; } return;
+      case 'Assert': if (!value(s.cond, env)) trap(`assertion failed: ${s.text}`); return; case 'If': branch(s, env); return;
       case 'Do': if (s.value.k === 'Match') match(s.value, env); else if (s.value.k === 'IfVal') branch(s.value, env); else value(s.value, env); return;
-      case 'Set': { const v = value(s.value, env), p = place(s.place, env); p.set(s.op === '=' ? v : typeof v === 'string' ? p.get() + v : fit(p.get() + v)); return; }
+      case 'Set': { const v = value(s.value, env), p = place(s.place, env); p.set(s.op === '=' ? v : sum(s.op[0], p.get(), v)); return; }
       case 'Return': throw { ret: s.value ? value(s.value, env) : null }; case 'Fail': throw { fail: value(s.value, env) }; case 'Break': throw { brk: true }; case 'Continue': throw { cont: true };
       case 'While': loop((function* () { for (;;) { const v = value(s.cond, env); if (s.let ? v === null : !v) return; yield s.let ? [[s.let, cell(v)]] : []; } })(), s.body, env); return;
       case 'For': loop(turns(s, env), s.body, env); return; case 'Together': for (const p of s.parts) { const v = value(p.call, env); if (p.name) top.set(p.name, cell(v)); } return;
