@@ -1,0 +1,257 @@
+use ast
+use check_body
+use check_ctx
+use check_expr
+use check_flow
+use check_types
+use core
+use errors
+use types
+
+fn constant(mut c: check_ctx.Ctx, p: ast.Expr, t: types.Ty) -> core.Expr ! errors.Error {
+    let valid = match c.modules[c.mod].tree.exprs[p.id].kind {
+        .Int(_) | .Float(_) | .Byte(_) | .Bool(_) | .Text(_) => true
+        .Un(op, of) => {
+            let numeric = match c.modules[c.mod].tree.exprs[of.id].kind {
+                .Int(_) | .Float(_) => true
+                _ => false
+            }
+            op == "-" and numeric
+        }
+        _ => false
+    }
+    let pos = check_ctx.pos(c, p)
+    if not valid {
+        fail check_ctx.oops(c, pos, "A pattern needs a literal.", "Use a number, byte, Bool or plain text here.")
+    }
+    let x = try check_expr.literal(mut c, p, t)
+    if x.t != t { fail check_types.mismatch(c, pos, t, x.t) }
+    return x.e
+}
+
+struct Span {
+    lo: U64
+    hi: U64
+}
+
+fn earlier(a: Span, b: Span) -> Bool = a.lo < b.lo
+
+// Bias signed bounds so that every integer type starts at zero.
+fn bound(c: check_ctx.Ctx, e: core.Expr, bias: U64) -> U64 {
+    match c.f.exprs[e.id].kind {
+        .Int(digits) => {
+            var n: U64 = 0
+            for b in digits {
+                if b != '-' { n = n * 10 + U64(b - '0') }
+            }
+            if digits.starts_with("-") { return bias - n }
+            return bias + n
+        }
+        _ => trap("expected an integer pattern")
+    }
+}
+
+fn full_range(c: check_ctx.Ctx, bits: Int, signed: Bool, tests: List[core.Check]) -> Bool {
+    let one: U64 = 1
+    let half = one << U64(bits - 1)
+    let top = half + (half - 1)
+    var bias: U64 = 0
+    if signed { bias = half }
+    var spans: List[Span] = []
+    for p in tests {
+        match p {
+            .Lit(e) => {
+                let n = bound(c, e, bias)
+                spans.push(Span(lo: n, hi: n))
+            }
+            .Range(from, to, closed) => {
+                let lo = bound(c, from, bias)
+                let hi = bound(c, to, bias)
+                if closed {
+                    spans.push(Span(lo: lo, hi: hi))
+                } else if hi > lo {
+                    spans.push(Span(lo: lo, hi: hi - 1))
+                }
+            }
+            _ => trap("expected an integer pattern")
+        }
+    }
+    spans.sort_by(earlier)
+    var next: U64 = 0
+    for span in spans {
+        if span.lo > next { return false }
+        if span.hi == top { return true }
+        if span.hi >= next { next = span.hi + 1 }
+    }
+    return false
+}
+
+fn exhaustive(c: check_ctx.Ctx, at: ast.Pos, t: types.Ty, tests: List[core.Check]) ! errors.Error {
+    var variants: Map[Int, Bool] = [:]
+    var yes = false
+    var no = false
+    for p in tests {
+        match p {
+            .Any => return
+            .Variant(i) => { variants[i] = true }
+            .None => { no = true }
+            .Some => { yes = true }
+            .Lit(e) => {
+                match c.f.exprs[e.id].kind {
+                    .Bool(b) => {
+                        if b { yes = true } else { no = true }
+                    }
+                    _ => {}
+                }
+            }
+            .Range(_, _, _) => {}
+        }
+    }
+    var missing = ""
+    match c.types.shapes[t.id] {
+        .Enum(id) => {
+            for i, v in c.types.enums[id].variants {
+                if not variants.has(i) {
+                    missing = ".{v.name}"
+                    break
+                }
+            }
+            if missing.is_empty() and not tests.is_empty() { return }
+        }
+        .Opt(_) => {
+            if no and yes { return }
+            missing = if no { "the non-empty value" } else { "none" }
+        }
+        .Bool => {
+            if no and yes { return }
+            missing = if yes { "false" } else { "true" }
+        }
+        .Num(_, int, bits, signed) => {
+            if int and full_range(c, bits, signed, tests) { return }
+        }
+        _ => {}
+    }
+    if missing.is_empty() { missing = "every {check_types.show(c, t)} value" }
+    fail check_ctx.oops(c, at, "This match doesn't cover {missing}.",
+        "Add the missing case, or use `_` for everything else.")
+}
+
+fn capture(mut c: check_ctx.Ctx, at: ast.Pos, name: Str, t: types.Ty, field: Int?,
+    taking: Bool, mut binds: List[core.Bind], many: Bool) ! errors.Error {
+    if name == "_" { return }
+    if many {
+        fail check_ctx.oops(c, at, "A pattern with alternatives can't bind `{name}`.",
+            "Give each alternative its own arm.")
+    }
+    let mode = if taking { core.Mode.Own } else { core.Mode.View }
+    let l = try check_flow.bind(mut c, at, name, t, mode, false, "variable")
+    binds.push(core.Bind(name: l, field: field))
+}
+
+fn pattern(mut c: check_ctx.Ctx, p: ast.Pattern, t: types.Ty, taking: Bool,
+    mut binds: List[core.Bind], many: Bool) -> core.Check ! errors.Error {
+    match p.kind {
+        .Any => return core.Check.Any
+        .Name(name) => {
+            if let of = check_expr.optional_of(c, t) {
+                try capture(mut c, p.at, name, of, 0, taking, mut binds, many)
+                return core.Check.Some
+            }
+            try capture(mut c, p.at, name, t, none, taking, mut binds, many)
+            return core.Check.Any
+        }
+        .None => {
+            if check_expr.optional_of(c, t) == none {
+                fail check_ctx.oops(c, p.at, "{check_types.quoted(c, t)} can never be none.",
+                    "Use `none` only with an optional value.")
+            }
+            return core.Check.None
+        }
+        .Variant(name, names) => {
+            let id = match c.types.shapes[t.id] {
+                .Enum(i) => i
+                _ => fail check_ctx.oops(c, p.at, "{check_types.quoted(c, t)} is not an enum.",
+                    "Use a variant only with an enum.")
+            }
+            var index: Int? = none
+            for i, v in c.types.enums[id].variants {
+                if v.name == name {
+                    index = i
+                    break
+                }
+            }
+            let variant = index else {
+                var choices: List[Str] = []
+                for v in c.types.enums[id].variants { choices.push(v.name.copy()) }
+                fail check_types.unknown(c, p.at, "variant", name, choices)
+            }
+            let count = c.types.enums[id].variants[variant].fields.len()
+            if let ns = names {
+                try check_types.arity(c, p.at, name, count, ns.len(), "field")
+                for i, n in ns {
+                    if let label = n {
+                        let field = c.types.enums[id].variants[variant].fields[i].type
+                        try capture(mut c, p.at, label, field, i, taking, mut binds, many)
+                    }
+                }
+            } else {
+                try check_types.arity(c, p.at, name, count, 0, "field")
+            }
+            return core.Check.Variant(variant)
+        }
+        .Lit(e) => return core.Check.Lit(try constant(mut c, e, t))
+        .Range(from, to, closed) => {
+            if not check_expr.is_num(c, t) and t != c.str {
+                fail check_ctx.oops(c, p.at, "This type cannot be matched with a range.",
+                    "Use a number, byte or text range.")
+            }
+            let l = try constant(mut c, from, t)
+            let r = try constant(mut c, to, t)
+            return core.Check.Range(l, r, closed)
+        }
+    }
+}
+
+pub fn check_match(mut c: check_ctx.Ctx, at: ast.Pos, value: ast.Expr, choices: List[ast.Arm],
+    mut action: check_body.Branch) -> core.Stmt ! errors.Error {
+    let on = try check_expr.check_expr(mut c, value, none, check_ctx.Options())
+    let taking = match c.f.exprs[on.e.id].kind {
+        .Move(_) => true
+        _ => false
+    }
+    if taking and check_types.contains(c, on.t, .Drop) {
+        fail check_ctx.oops(c, at, "{check_types.quoted(c, on.t)} contains a value with a drop method and can't be taken apart.",
+            "Match without `take` to look at the fields.")
+    }
+    let split = match c.types.shapes[on.t.id] {
+        .Enum(_) => taking
+        _ => false
+    }
+    var paths: List[check_ctx.Flow] = []
+    var tests: List[core.Check] = []
+    var arms: List[core.Arm] = []
+    for arm in choices {
+        let parent = check_flow.fork(mut c)
+        if not taking { try check_flow.hold(mut c, on, "freeze", 0, at) }
+        var binds: List[core.Bind] = []
+        var pats: List[core.Check] = []
+        for p in arm.pats {
+            let pat = try pattern(mut c, p, on.t, taking, mut binds, arm.pats.len() > 1)
+            pats.push(pat)
+            tests.push(pat)
+        }
+        let body = try check_body.branch(mut c, arm.body, arm.at, mut action)
+        paths.push(check_flow.end_fork(mut c, take parent))
+        // Each tag can have different ignored fields to free.
+        if split and pats.len() > 1 {
+            for pat in pats {
+                arms.push(core.Arm(tests: [pat], binds: binds.copy(), body: body.copy()))
+            }
+        } else {
+            arms.push(core.Arm(tests: take pats, binds: take binds, body: take body))
+        }
+    }
+    try exhaustive(c, at, on.t, tests)
+    check_flow.join(mut c, paths)
+    return check_flow.stmt(c, at, .Switch(on.e, taking, take arms))
+}

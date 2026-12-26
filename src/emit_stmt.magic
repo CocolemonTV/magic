@@ -1,0 +1,458 @@
+use core
+use types
+use emit
+use emit_ctx
+use emit_types
+use emit_expr
+
+fn local_type(o: emit_ctx.Out, l: core.Var) -> types.Ty = o.core.fns[o.current].locals[l.id].type
+
+fn local(o: emit_ctx.Out, e: core.Expr) -> core.Var? {
+    match o.core.fns[o.current].exprs[e.id].kind {
+        .Local(l) => return l
+        _ => return none
+    }
+}
+
+fn same(o: emit_ctx.Out, a: core.Expr, b: core.Expr) -> Bool {
+    let l = local(o, a) else return false
+    return local(o, b) == l
+}
+
+fn simple(o: emit_ctx.Out, e: core.Expr) -> Bool {
+    match o.core.fns[o.current].exprs[e.id].kind {
+        .Int(_) | .Float(_) | .Local(_) => return true
+        _ => return false
+    }
+}
+
+fn map_key(o: emit_ctx.Out, t: types.Ty) -> types.Ty? {
+    match o.core.types.shapes[t.id] {
+        .Map(from, _) => return from
+        _ => return none
+    }
+}
+
+struct Update {
+    op: Str
+    key: core.Expr
+    initial: core.Expr
+    step: core.Expr
+}
+
+// Only reuse the probe when no intervening call can change the map or key.
+fn probe(o: emit_ctx.Out, base: core.Expr, at: core.Expr, value: core.Expr) -> Update? {
+    let t = emit_expr.type_of(o, value)
+    match o.core.types.shapes[t.id] {
+        .Num(_, _, _, _) => {}
+        _ => return none
+    }
+    let key = match o.core.fns[o.current].exprs[at.id].kind {
+        .Copy(of) => of
+        _ => at
+    }
+    match o.core.fns[o.current].exprs[value.id].kind {
+        .Bin(op, l, r) => {
+            if not simple(o, r) { return none }
+            match o.core.fns[o.current].exprs[l.id].kind {
+                .Else(of, _, body, alt) => {
+                    let initial = alt else return none
+                    if not body.is_empty() or not simple(o, initial) { return none }
+                    let get = match o.core.fns[o.current].exprs[of.id].kind {
+                        .View(call) => call
+                        _ => return none
+                    }
+                    match o.core.fns[o.current].exprs[get.id].kind {
+                        .Built(name, args, _) => {
+                            if name != "Map.get" or not same(o, base, args[0].value) or
+                                not same(o, key, args[1].value) { return none }
+                            return Update(op: op.copy(), key: key, initial: initial, step: r)
+                        }
+                        _ => return none
+                    }
+                }
+                _ => return none
+            }
+        }
+        _ => return none
+    }
+}
+
+fn update_map(mut o: emit_ctx.Out, base: core.Expr, at: core.Expr, key: types.Ty,
+    value: core.Expr, loc: Str) -> Bool {
+    let update = probe(o, base, at, value) else return false
+    let m = emit_expr.expr(mut o, base, .Ref)
+    let k = emit_expr.expr(mut o, update.key, .Ref)
+    let hash = emit_types.hash(mut o, key, k.x)
+    let h = emit_ctx.declare(mut o, "uint64_t", hash)
+    let lookup = emit_types.lookup(mut o, m.t)
+    let i = emit_ctx.declare(mut o, "int64_t", "{lookup}(&{m.x}, &{k.x}, {h})")
+    let slot = "({m.x}).ptr[{i}].val"
+    let t = emit_expr.type_of(o, value)
+    let c = emit_ctx.ct(mut o, t)
+    let init = emit_expr.expr(mut o, update.initial, .Value)
+    let a = emit_ctx.declare(mut o, c, "{i} >= 0 ? {slot} : {init.x}")
+    let b = emit_expr.expr(mut o, update.step, .Value)
+    let pos = emit_ctx.at(o, o.core.fns[o.current].exprs[value.id].at)
+    let result = emit_expr.math(mut o, t, update.op, a, b.x, pos)
+    let r = emit_ctx.declare(mut o, c, result)
+    emit_ctx.open(mut o, "if ({i} >= 0)")
+    emit_ctx.line(mut o, "{slot} = {r};")
+    emit_ctx.close(mut o)
+    emit_ctx.open(mut o, "else")
+    let mark = o.owners.len()
+    let original = emit_expr.expr(mut o, at, .Value)
+    let owned = emit_ctx.give(mut o, original)
+    let insert = emit_types.insert(mut o, m.t)
+    emit_ctx.line(mut o, "{insert}(&{m.x}, {owned}, {r}, {h}, {loc});")
+    emit_ctx.end(mut o, mark)
+    emit_ctx.close(mut o)
+    return true
+}
+
+fn assign(mut o: emit_ctx.Out, p: core.Expr, value: core.Expr, op: Str, loc: Str) {
+    if op.is_empty() {
+        match o.core.fns[o.current].exprs[p.id].kind.copy() {
+            .Index(base, at) => {
+                if let key = map_key(o, emit_expr.type_of(o, base)) {
+                    if update_map(mut o, base, at, key, value, loc) { return }
+                    let v = emit_expr.expr(mut o, value, .Value)
+                    let m = emit_expr.expr(mut o, base, .Ref)
+                    let k = emit_expr.expr(mut o, at, .Value)
+                    let put = emit_types.put(mut o, m.t)
+                    let a = emit_ctx.give(mut o, k)
+                    let b = emit_ctx.give(mut o, v)
+                    emit_ctx.line(mut o, "{put}(&{m.x}, {a}, {b}, {loc});")
+                    return
+                }
+            }
+            _ => {}
+        }
+    }
+    let t = emit_expr.type_of(o, p)
+    let v = emit_expr.expr(mut o, value, .Value)
+    let x = emit_expr.place(mut o, p, true)
+    if not op.is_empty() {
+        if t == emit_ctx.ty(o, "Str") {
+            emit_ctx.line(mut o, "m_extend(&{x}, {v.x}, {loc});")
+        } else {
+            let r = emit_expr.math(mut o, t, op[..1], x, v.x, loc)
+            emit_ctx.line(mut o, "{x} = {r};")
+        }
+        return
+    }
+    var owner: emit_ctx.Owner? = none
+    if let l = local(o, p) { owner = emit_ctx.local_owner(mut o, l) }
+    if let old = owner {
+        emit_ctx.release(mut o, old)
+    } else {
+        emit_types.drop(mut o, t, x)
+    }
+    let init = emit_ctx.give(mut o, v)
+    emit_ctx.line(mut o, "{x} = {init};")
+    if let old = owner {
+        if not old.flag.is_empty() { emit_ctx.line(mut o, "{old.flag} = true;") }
+    }
+}
+
+fn condition(mut o: emit_ctx.Out, cond: core.Expr) -> Str {
+    let mark = o.owners.len()
+    let v = emit_expr.expr(mut o, cond, .Value)
+    let x = emit_ctx.declare(mut o, "bool", v.x)
+    emit_ctx.end(mut o, mark)
+    return x
+}
+
+enum Setup {
+    Range
+    While(cond: core.Expr)
+    Each(index: core.Var?, name: core.Var, i: Str, item: Str)
+    Map(key: core.Var, val: core.Var?, item: Str)
+}
+
+fn loop(mut o: emit_ctx.Out, head: Str, body: List[core.Stmt], setup: Setup) {
+    let mark = o.owners.len()
+    o.loops.push(mark)
+    emit_ctx.open(mut o, head)
+    match setup {
+        .Range => {}
+        .While(cond) => {
+            let test = condition(mut o, cond)
+            emit_ctx.line(mut o, "if (!{test}) break;")
+        }
+        .Each(index, name, i, item) => {
+            if let l = index { emit_ctx.bind(mut o, l, i) }
+            emit_ctx.bind(mut o, name, item)
+        }
+        .Map(key, val, item) => {
+            emit_ctx.bind(mut o, key, "{item}.key")
+            if let l = val { emit_ctx.bind(mut o, l, "{item}.val") }
+        }
+    }
+    statements(mut o, body)
+    emit_ctx.end(mut o, mark)
+    emit_ctx.close(mut o)
+    _ = o.loops.pop()
+}
+
+fn iterate(mut o: emit_ctx.Out, over: core.Expr, body: List[core.Stmt], map: Bool,
+    l: core.Var, other: core.Var?) {
+    let v = emit_expr.expr(mut o, over, .Ref)
+    let i = emit_ctx.tmp(mut o)
+    let item = "({v.x}).ptr[{i}]"
+    let setup = if map {
+        Setup.Map(l, other, take item)
+    } else {
+        Setup.Each(other, l, i.copy(), take item)
+    }
+    loop(mut o, "for (int64_t {i} = 0; {i} < ({v.x}).len; ++{i})", body, setup)
+}
+
+fn range(mut o: emit_ctx.Out, name: core.Var, from: core.Expr, to: core.Expr, closed: Bool, body: List[core.Stmt]) {
+    let a = emit_expr.expr(mut o, from, .Value)
+    let b = emit_expr.expr(mut o, to, .Value)
+    let i = emit_ctx.name(mut o, name)
+    let t = local_type(o, name)
+    let c = emit_ctx.ct(mut o, t)
+    let start = "{c} {i} = {a.x}"
+    if not closed {
+        loop(mut o, "for ({start}; {i} < {b.x}; ++{i})", body, .Range)
+        return
+    }
+    // Stop at MAX before incrementing, even after continue.
+    let more = emit_ctx.declare(mut o, "bool", "{a.x} <= {b.x}")
+    loop(mut o, "for ({start}; {more}; {more} = {i} != {b.x}, {i} += {more})", body, .Range)
+}
+
+fn test_pattern(mut o: emit_ctx.Out, v: emit_ctx.Value, pat: core.Check) -> Str {
+    let x = "({v.x})"
+    match pat {
+        .Any => return "true"
+        .None => return "!{x}.some"
+        .Some => return "{x}.some"
+        .Variant(i) => return "{x}.tag == {i}"
+        .Lit(e) => {
+            let a = emit_expr.expr(mut o, e, .Value)
+            return emit_types.equal(mut o, v.t, x, a.x)
+        }
+        .Range(from, to, closed) => {
+            let a = emit_expr.expr(mut o, from, .Value)
+            let left = emit_types.compare(mut o, v.t, x, ">=", a.x)
+            let b = emit_expr.expr(mut o, to, .Value)
+            let op = if closed { "<=" } else { "<" }
+            let right = emit_types.compare(mut o, v.t, x, op, b.x)
+            return "({left} && {right})"
+        }
+    }
+}
+
+fn binding(binds: List[core.Bind], field: Int) -> core.Var? {
+    for b in binds {
+        if b.field == field { return b.name }
+    }
+    return none
+}
+
+fn bind_arm(mut o: emit_ctx.Out, t: types.Ty, x: Str, taking: Bool, arm: core.Arm) {
+    if taking and arm.binds.is_empty() {
+        emit_types.drop(mut o, t, x)
+        return
+    }
+    var any = false
+    if let first = arm.tests.first() {
+        match first {
+            .Variant(i) => {
+                let id = match o.core.types.shapes[t.id] {
+                    .Enum(id) => id
+                    _ => trap("expected an enum")
+                }
+                let obj = emit_ctx.tag(x, i)
+                for j, f in o.core.types.enums[id].variants[i].fields.copy() {
+                    let l = binding(arm.binds, j)
+                    if let name = l {
+                        let value = emit_ctx.access(mut o, obj, f, j)
+                        emit_ctx.bind(mut o, name, value)
+                    }
+                    if taking { emit_types.take_field(mut o, obj, f, j, l != none) }
+                }
+                return
+            }
+            .Any => { any = true }
+            _ => {}
+        }
+    }
+    if let b = arm.binds.first() {
+        let opt = match o.core.types.shapes[t.id] {
+            .Opt(_) => true
+            _ => false
+        }
+        let value = if opt and not any { "{x}.value" } else { x.copy() }
+        emit_ctx.bind(mut o, b.name, value)
+    }
+}
+
+fn match_arms(mut o: emit_ctx.Out, on: core.Expr, taking: Bool, arms: List[core.Arm]) {
+    let v = emit_expr.expr(mut o, on, .Ref)
+    let x = "({v.x})"
+    if taking { _ = emit_ctx.give(mut o, v) }
+    let matched = emit_ctx.declare(mut o, "bool", "false")
+    for arm in arms {
+        var tests: List[Str] = []
+        for pat in arm.tests { tests.push(test_pattern(mut o, v, pat)) }
+        if tests.is_empty() { tests.push("true") }
+        emit_ctx.open(mut o, "if (!{matched} && ({tests.join(" || ")}))")
+        let mark = o.owners.len()
+        emit_ctx.line(mut o, "{matched} = true;")
+        bind_arm(mut o, v.t, x, taking, arm)
+        statements(mut o, arm.body)
+        emit_ctx.end(mut o, mark)
+        emit_ctx.close(mut o)
+    }
+}
+
+fn equality(o: emit_ctx.Out, cond: core.Expr, sides: core.Sides?) -> core.Sides? {
+    match o.core.fns[o.current].exprs[cond.id].kind {
+        .Bin(op, l, r) => {
+            if op == "==" { return sides else core.Sides(left: l, right: r) }
+        }
+        _ => {}
+    }
+    return none
+}
+
+fn assertion(mut o: emit_ctx.Out, cond: core.Expr, source: Str, sides: core.Sides?, loc: Str) {
+    var values: List[emit_ctx.Value] = []
+    var test = ""
+    if let pair = equality(o, cond, sides) {
+        let a = emit_expr.expr(mut o, pair.left, .Value)
+        let b = emit_expr.expr(mut o, pair.right, .Value)
+        test = emit_types.equal(mut o, a.t, a.x, b.x)
+        values.push(take a)
+        values.push(take b)
+    } else {
+        test = emit_expr.expr(mut o, cond, .Value).x.copy()
+    }
+    emit_ctx.open(mut o, "if (M_RARE(!({test})))")
+    let msg = emit_ctx.declare(mut o, "MStr", "{{0}}")
+    let text = emit_ctx.str("assertion failed: {source}")
+    emit_ctx.line(mut o, "m_append(&{msg}, {text}, {loc});")
+    for i, v in values {
+        let label = if i == 0 { "left" } else { "right" }
+        emit_ctx.line(mut o, "m_append(&{msg}, M_STR(\"\\n  {label}: \"), {loc});")
+        emit_types.show(mut o, v.t, v.x, "&{msg}", loc)
+    }
+    emit_ctx.line(mut o, "m_trap({msg}, {loc});")
+    emit_ctx.close(mut o)
+}
+
+fn block(mut o: emit_ctx.Out, head: Str, body: List[core.Stmt]) {
+    emit_ctx.open(mut o, head)
+    let mark = o.owners.len()
+    statements(mut o, body)
+    emit_ctx.end(mut o, mark)
+    emit_ctx.close(mut o)
+}
+
+fn boxed_field(mut o: emit_ctx.Out, e: core.Expr) -> Str? {
+    match o.core.fns[o.current].exprs[e.id].kind.copy() {
+        .Field(of, i) => {
+            let f = emit_expr.field_at(o, emit_expr.type_of(o, of), i)
+            if emit_ctx.optional_box(o, f) {
+                let base = emit_expr.expr(mut o, of, .Ref)
+                return emit_ctx.field(base.x, f, i)
+            }
+        }
+        _ => {}
+    }
+    return none
+}
+
+fn if_let(mut o: emit_ctx.Out, l: core.Var, of: core.Expr, yes: List[core.Stmt], no: List[core.Stmt]) {
+    var cond = ""
+    var value = ""
+    if let p = boxed_field(mut o, of) {
+        cond = "{p} && {p}->some"
+        value = "{p}->value"
+    } else {
+        let v = emit_expr.expr(mut o, of, .Ref)
+        if o.core.fns[o.current].locals[l.id].mode == core.Mode.Own { _ = emit_ctx.give(mut o, v) }
+        cond = "({v.x}).some"
+        value = "({v.x}).value"
+    }
+    emit_ctx.open(mut o, "if ({cond})")
+    let mark = o.owners.len()
+    emit_ctx.bind(mut o, l, value)
+    statements(mut o, yes)
+    emit_ctx.end(mut o, mark)
+    emit_ctx.close(mut o)
+    if not no.is_empty() { block(mut o, "else", no) }
+}
+
+fn leave(mut o: emit_ctx.Out, value: core.Expr?, failure: Bool) {
+    var x = "0"
+    if let e = value {
+        let v = emit_expr.expr(mut o, e, .Value)
+        x = emit_ctx.give(mut o, v)
+    }
+    emit_ctx.finish(mut o, x, failure, none)
+}
+
+fn statement(mut o: emit_ctx.Out, n: core.Stmt) {
+    let mark = o.owners.len()
+    let loc = emit_ctx.at(o, n.at)
+    match n.kind {
+        .Let(l, value) => {
+            let t = local_type(o, l)
+            let c = emit_ctx.ct(mut o, t)
+            let name = emit_ctx.name(mut o, l)
+            let v = emit_expr.expr(mut o, value, .Value)
+            let init = emit_ctx.give(mut o, v)
+            emit_ctx.line(mut o, "{c} {name} = {init};")
+        }
+        .Set(p, v) => assign(mut o, p, v, "", loc)
+        .SetOp(op, p, v) => assign(mut o, p, v, op, loc)
+        .Drop(value) => { _ = emit_expr.expr(mut o, value, .Value) }
+        .Block(body) => block(mut o, "", body)
+        .If(cond, yes, no) => {
+            let test = condition(mut o, cond)
+            block(mut o, "if ({test})", yes)
+            if not no.is_empty() { block(mut o, "else", no) }
+        }
+        .IfLet(l, of, yes, no) => if_let(mut o, l, of, yes, no)
+        .While(cond, body) => loop(mut o, "for (;;)", body, .While(cond))
+        .Range(l, from, to, closed, body) => range(mut o, l, from, to, closed, body)
+        .Each(index, l, over, body) => iterate(mut o, over, body, false, l, index)
+        .EachMap(key, val, over, body) => iterate(mut o, over, body, true, key, val)
+        .Switch(on, taking, arms) => match_arms(mut o, on, taking, arms)
+        .Return(value) => leave(mut o, value, false)
+        .Fail(value) => leave(mut o, value, true)
+        .Break | .Continue => {
+            let start = o.loops.last() else trap("expected a loop")
+            emit_ctx.unwind(mut o, start)
+            match n.kind {
+                .Break => emit_ctx.line(mut o, "break;")
+                _ => emit_ctx.line(mut o, "continue;")
+            }
+        }
+        .Trap(text) => {
+            let v = emit_expr.expr(mut o, text, .Value)
+            emit_ctx.line(mut o, "m_trap({v.x}, {loc});")
+        }
+        .Assert(cond, source, sides) => assertion(mut o, cond, source, sides, loc)
+        .Together(parts) => emit.together_stmt(mut o, n.at, parts)
+    }
+    emit_ctx.end(mut o, mark)
+    match n.kind {
+        .Let(l, _) => emit_ctx.own(mut o, l, true)
+        .Together(parts) => {
+            for part in parts {
+                if let l = part.name { emit_ctx.own(mut o, l, true) }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn statements(mut o: emit_ctx.Out, body: List[core.Stmt]) {
+    for n in body { statement(mut o, n) }
+}

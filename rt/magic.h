@@ -6,6 +6,7 @@
 #define _XOPEN_SOURCE 700
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <float.h>
 #include <inttypes.h>
 #include <math.h>
@@ -48,6 +49,19 @@ static int32_t m_program_byte(int64_t i) {
 }
 
 static bool m_new_folder(const char *path) { return !mkdir(path, 0700); }
+
+// Save the compiler's output so Magic can print the source location first.
+static int32_t m_capture(int32_t fd, const char *path) {
+    int output = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (output < 0) return -1;
+    int saved = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    if (saved >= 0 && dup2(output, fd) < 0) {
+        close(saved);
+        saved = -1;
+    }
+    close(output);
+    return saved;
+}
 
 static bool m_same_file(const char *a, const char *b) {
     struct stat x, y;

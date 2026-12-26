@@ -30,6 +30,6 @@ fi
 if [ "${1-}" = --runtime ]; then exit 0; fi
 
 mkdir -p bin
-export MAGIC_HOME="$PWD"
+export MAGIC_HOME=.
 "${CC:-cc}" -std=c11 -fno-strict-aliasing -fwrapv -O0 -pthread seed/magic.c -lm -o "$work/seed"
 "$work/seed" build src/magic.magic -o bin/magic

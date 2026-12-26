@@ -1,0 +1,117 @@
+use ast
+use errors
+use paths
+
+pub struct Source {
+    file: Str
+    text: Str
+}
+
+pub fn normalize(path: Str) -> Str {
+    let absolute = path.starts_with("/")
+    var parts: List[Str] = []
+    for part in path.split("/") {
+        if part == "" or part == "." {
+            continue
+        }
+        if part == ".." {
+            if not parts.is_empty() and parts[parts.len() - 1] != ".." {
+                _ = parts.pop()
+                continue
+            }
+            if absolute {
+                continue
+            }
+        }
+        parts.push(part.copy())
+    }
+    if absolute and parts.is_empty() {
+        return "/"
+    }
+    var result = if absolute {
+        "/"
+    } else {
+        ""
+    }
+    if parts.is_empty() {
+        result += "."
+    }
+    result += parts.join("/")
+    // A trailing slash asks for a directory, even on a file with a valid name.
+    if path.ends_with("/") {
+        result += "/"
+    }
+    return result
+}
+
+pub fn read(file: Str) -> Source ! errors.Error {
+    let text = read_file(file) else (e) {
+        let fix = match e {
+            .NotFound(_) => "Check the file name and folder."
+            _ => "Check that it is a file you can read."
+        }
+        fail errors.oops(file, ast.Pos(line: 1, col: 1), "I could not read {file}.", fix)
+    }
+    return Source(file: file.copy(), text: take text)
+}
+
+pub fn load(name: Str, from: Str) -> Source? ! errors.Error {
+    if from == "" {
+        return try read(name)
+    }
+    let local = normalize(paths.join(paths.parent(from), name + ".magic"))
+    if is_file(local) {
+        return try read(local)
+    }
+    for dir in libraries() {
+        let file = normalize(paths.join(dir, name + ".magic"))
+        if is_file(file) {
+            return try read(file)
+        }
+    }
+    return none
+}
+
+fn libraries() -> List[Str] {
+    if let home = env("MAGIC_HOME") {
+        if home != "" {
+            return [paths.join(home, "std")]
+        }
+    }
+    let dir = paths.parent(program())
+    return [paths.join(dir, "std"), paths.join(paths.parent(dir), "std")]
+}
+
+test "relative and absolute module names" {
+    assert normalize("./a/../b//f.magic") == "b/f.magic"
+    assert normalize("../a/../../b") == "../../b"
+    assert normalize("/../../a/./b") == "/a/b"
+    assert normalize("a/..") == "."
+    assert normalize("./f.magic/") == "f.magic/"
+}
+
+// args() leaves out the program name. A bare name was found on PATH.
+extern fn m_program_byte(i: Int) -> I32
+
+fn program() -> Str {
+    var path = ""
+    wild {
+        while true {
+            let b = m_program_byte(path.len())
+            if b < 0 {
+                break
+            }
+            path.push_byte(U8(b))
+        }
+    }
+    if not path.contains("/") {
+        let search = env("PATH") else "/usr/bin:/bin"
+        for dir in search.split(":") {
+            let file = paths.join(dir, path)
+            if is_file(file) {
+                return file
+            }
+        }
+    }
+    return path
+}

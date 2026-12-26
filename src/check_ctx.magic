@@ -1,0 +1,207 @@
+use ast
+use core
+use errors
+use types
+
+// Both indices belong to the current compilation. Expressions are local to c.f.
+pub struct Info {
+    e: core.Expr
+    t: types.Ty
+}
+
+pub struct Options {
+    replacing: Bool = false
+    inserting: Bool = false
+    failing: Bool = false
+    exit: Bool = false
+    hint: Bool = false
+    project: Bool = false
+}
+
+pub struct Path {
+    root: core.Var
+    steps: List[Int] = []
+}
+
+pub struct Lock {
+    path: Path
+    mode: Str
+    group: Int
+}
+
+pub struct Local {
+    at: ast.Pos
+    mutable: Bool
+    used: Bool = false
+}
+
+pub struct Flow {
+    vars: Map[Str, core.Var] = [:]
+    bindings: Map[Int, Bool] = [:]
+    scope: List[core.Var] = []
+    gone: Map[Int, ast.Pos] = [:]
+    locks: List[Lock] = []
+    alive: Bool = true
+    in_wild: Bool = false
+}
+
+pub struct Loop {
+    bindings: Map[Int, Bool]
+    gone: Map[Int, ast.Pos]
+    breaks: List[Flow] = []
+}
+
+pub struct Effect {
+    part: Int
+    path: Path
+    write: Bool
+}
+
+pub struct Task {
+    outer: List[core.Var]
+    part: Int = 0
+    effects: List[Effect] = []
+}
+
+pub struct Module {
+    tree: ast.File
+    prefix: Str
+    items: Map[Str, Int] = [:]
+    uses: Map[Str, Import] = [:]
+    tests: List[Int] = []
+}
+
+pub struct Import {
+    at: ast.Pos
+    mod: Int = -1
+    used: Bool = false
+}
+
+pub enum Kind {
+    Struct
+    Enum
+    Fn
+    Extern
+    Const
+    Test
+}
+
+pub struct Decl {
+    mod: Int
+    at: ast.Pos
+    kind: Kind
+    name: Str
+    public: Bool = false
+    generics: List[Str] = []
+    fields: List[ast.Field] = []
+    variants: List[ast.Variant] = []
+    fns: List[Int] = []
+    params: List[ast.Param] = []
+    receiver: ast.Mode? = none
+    ret: ast.Type? = none
+    err: ast.Type? = none
+    code: ast.Body = .Block([])
+    value: ast.Expr? = none
+    instances: Map[Str, Int] = [:]
+    busy: Bool = false
+}
+
+pub struct Instance {
+    d: Int
+    args: List[types.Ty]
+    sub: Map[Str, types.Ty]
+    busy: Map[Int, Bool] = [:]
+}
+
+pub struct Site {
+    mod: Int
+    at: ast.Pos
+}
+
+pub enum Job {
+    Body(d: Int, id: Int, sub: Map[Str, types.Ty], first: Site?, note: Str, depth: Int)
+    Default(t: types.Ty, i: Int)
+    Constant(d: Int)
+}
+
+pub struct Pending {
+    t: types.Ty
+    site: Site
+}
+
+pub struct DefaultKey {
+    type: types.Ty
+    field: Int
+}
+
+// Expressions can be reused only inside the function whose tables hold their children.
+pub struct Values {
+    defaults: Map[DefaultKey, Info] = [:]
+    constants: Map[Int, Info] = [:]
+    views: Map[Int, Bool] = [:]
+}
+
+pub struct Ctx {
+    types: types.Types = types.Types()
+    modules: List[Module] = []
+    files: List[Str] = []
+    by_file: Map[Str, Int] = [:]
+    decls: List[Decl] = []
+    info: Map[Int, Instance] = [:]
+    levels: Map[Int, Int] = [:]
+    maps: Map[Int, Site] = [:]
+    pending: List[Pending] = []
+    type_depth: Int = 0
+    type_site: Site? = none
+    jobs: List[Job] = []
+    unused: List[errors.Error] = []
+    // A signature indexes fns for a Magic function and externs for a C function.
+    fns: List[core.Fn] = []
+    externs: List[core.Extern] = []
+    tests: List[core.Test] = []
+    main: Int? = none
+    uses_threads: Bool = false
+    group: Int = 0
+    mod: Int = 0
+    sub: Map[Str, types.Ty] = [:]
+    f: core.Fn = empty_fn()
+    in_fn: Bool = false
+    locals: List[Local] = []
+    flow: Flow = Flow()
+    loops: List[Loop] = []
+    task: Task? = none
+    outer: Map[Str, core.Var] = [:]
+    dropping: core.Var? = none
+    constant: Bool = false
+    parts: Map[ast.Pos, Bool] = [:]
+    values: Values = Values()
+    lambdas: Map[Str, Int] = [:]
+    first: Site? = none
+    note: Str = ""
+    depth: Int = 0
+    unit: types.Ty = types.Ty(id: 0)
+    never: types.Ty = types.Ty(id: 1)
+    bool: types.Ty = types.Ty(id: 2)
+    str: types.Ty = types.Ty(id: 3)
+    int: types.Ty = types.Ty(id: 4)
+    float: types.Ty = types.Ty(id: 5)
+    u8: types.Ty = types.Ty(id: 6)
+}
+
+pub fn empty_fn() -> core.Fn {
+    return core.Fn(at: core.At(file: 0, line: 1), name: "", locals: [], params: 0, ret: types.Ty(id: 0), err: none, exprs: [], body: [])
+}
+
+pub fn oops(c: Ctx, at: ast.Pos, what: Str, fix: Str) -> errors.Error {
+    return errors.oops(c.files[c.mod], at, what, fix)
+}
+
+pub fn pos(c: Ctx, a: ast.Expr) -> ast.Pos = c.modules[c.mod].tree.exprs[a.id].at
+
+pub fn pass(mode: ast.Mode) -> types.Pass {
+    return match mode {
+        .Read => types.Pass.Read
+        .Mut => types.Pass.Mut
+        .Take => types.Pass.Take
+    }
+}

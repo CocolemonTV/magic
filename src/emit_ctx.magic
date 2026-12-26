@@ -1,0 +1,558 @@
+use core
+use types
+use emit_types
+
+// Names and temporaries are numbered in first-use order across the whole program.
+pub struct Out {
+    core: core.Core
+    current: Int = 0
+    functions: List[Str] = []
+    locals: Map[Int, Str] = [:]
+    local_count: Int = 0
+    serial: Int = 0
+    lines: List[Str] = []
+    indent: Int = 0
+    owners: List[Owner] = []
+    loops: List[Int] = []
+    capturing: Bool = false
+    refs: Map[Str, core.Var] = [:]
+    inner: Map[Str, Bool] = [:]
+    contexts: List[Str] = []
+    externs: Map[Str, Str] = [:]
+    prototypes: List[Str] = []
+    bodies: List[Str] = []
+    names: Map[Int, Str] = [:]
+    forwards: List[Str] = []
+    declarations: List[types.Ty] = []
+    pointers: List[Str] = []
+    empty_options: Map[Str, Bool] = [:]
+    pending: List[Helper] = []
+    seen: Map[Str, Bool] = [:]
+    plain: List[Bool] = []
+}
+
+pub enum Kind {
+    Clear
+    Box
+    Item
+    Copy
+    Equal
+    Hash
+    Show
+    Reserve
+    Merge
+    Sort
+    Lookup
+    Rebuild
+    Put
+    Insert
+    Find
+}
+
+pub struct Helper {
+    kind: Kind
+    id: Str
+    t: types.Ty
+    cmp: types.Ty? = none
+}
+
+pub struct Value {
+    t: types.Ty
+    x: Str
+    owner: Int? = none
+}
+
+pub struct Owner {
+    t: types.Ty
+    x: Str
+    flag: Str = ""
+    local: Str = ""
+    active: Bool = true
+}
+
+pub fn clean(s: Str) -> Str {
+    var r = ""
+    for b in s {
+        if ('a' <= b and b <= 'z') or ('A' <= b and b <= 'Z') or ('0' <= b and b <= '9') {
+            r.push_byte(b)
+        } else if b < 128 or b >= 192 {
+            r += "_"
+            if b >= 240 {
+                r += "_"
+            }
+        }
+    }
+    return r
+}
+
+pub fn quote(s: Str) -> Str {
+    var r = "\""
+    for b in s {
+        if b >= 32 and b <= 126 and b != '"' and b != '?' and b != '\\' {
+            r.push_byte(b)
+        } else {
+            r += "\\"
+            r.push_byte('0' + b / 64)
+            r.push_byte('0' + b / 8 % 8)
+            r.push_byte('0' + b % 8)
+        }
+    }
+    r += "\""
+    return r
+}
+
+pub fn str(s: Str) -> Str = "M_STR({quote(s)})"
+
+pub fn tmp(mut o: Out) -> Str {
+    o.serial += 1
+    return "tmp{o.serial}"
+}
+
+pub fn at(o: Out, pos: core.At) -> Str {
+    return "((MAt){{{quote(o.core.files[pos.file])}, {pos.line}}})"
+}
+
+pub fn line(mut o: Out, s: Str) {
+    o.lines.push("    ".repeat(o.indent) + s)
+}
+
+pub fn open(mut o: Out, head: Str) {
+    line(
+        mut o,
+        if head.is_empty() {
+            "{{"
+        } else {
+            "{head} {{"
+        }
+    )
+    o.indent += 1
+}
+
+pub fn close(mut o: Out) {
+    o.indent -= 1
+    line(mut o, "}}")
+}
+
+pub fn define(mut o: Out, signature: Str) {
+    o.prototypes.push("{signature};")
+    open(mut o, signature)
+}
+
+pub fn done(mut o: Out) {
+    close(mut o)
+    o.bodies.push(o.lines.join("\n"))
+    o.lines.clear()
+}
+
+pub fn declare(mut o: Out, type: Str, value: Str) -> Str {
+    let x = tmp(mut o)
+    line(mut o, "{type} {x} = {value};")
+    return x
+}
+
+pub fn name(mut o: Out, l: core.Var) -> Str {
+    if let v = o.locals.get(l.id) {
+        return v.copy()
+    }
+    let v = "v{o.local_count}_{clean(o.core.fns[o.current].locals[l.id].name)}"
+    o.local_count += 1
+    o.locals[l.id] = v.copy()
+    return v
+}
+
+pub fn field_name(f: types.FieldTy, i: Int) -> Str = "f{i}_{clean(f.name)}"
+pub fn field(x: Str, f: types.FieldTy, i: Int) -> Str = "({x}).{field_name(f, i)}"
+pub fn tag(x: Str, i: Int) -> Str = "({x}).data.v{i}"
+
+pub fn optional_box(o: Out, f: types.FieldTy) -> Bool {
+    if not f.boxed {
+        return false
+    }
+    match o.core.types.shapes[f.type.id] {
+        .Opt(_) => return true
+        _ => return false
+    }
+}
+
+pub fn access(mut o: Out, x: Str, f: types.FieldTy, i: Int) -> Str {
+    let p = field(x, f, i)
+    if not f.boxed {
+        return p
+    }
+    if not optional_box(o, f) {
+        return "(*{p})"
+    }
+    let c = ct(mut o, f.type)
+    o.empty_options[c.copy()] = true
+    return "(*({p} ? {p} : &none_{c}))"
+}
+
+pub fn scalar(o: Out, t: types.Ty) -> Bool {
+    match o.core.types.shapes[t.id] {
+        .Num(_, _, _, _) | .Bool | .Unit | .Fn(_, _, _) | .Never => return true
+        _ => return false
+    }
+}
+
+pub fn plain(o: Out, t: types.Ty) -> Bool = o.plain[t.id]
+
+fn fields_plain(ts: types.Types, fields: List[types.FieldTy], mut cache: List[Bool?]) -> Bool {
+    for f in fields {
+        if f.boxed or not is_plain(ts, f.type, mut cache) {
+            return false
+        }
+    }
+    return true
+}
+
+fn is_plain(ts: types.Types, t: types.Ty, mut cache: List[Bool?]) -> Bool {
+    if let v = cache[t.id] {
+        return v
+    }
+    let yes = match ts.shapes[t.id] {
+        .Str | .List(_) | .Map(_, _) => false
+        .Opt(of) => is_plain(ts, of, mut cache)
+        .Res(ok, err) => is_plain(ts, ok, mut cache) and is_plain(ts, err, mut cache)
+        .Struct(i) => ts.structs[i].drop == none and fields_plain(
+            ts,
+            ts.structs[i].fields,
+            mut cache
+        )
+        .Enum(i) => {
+            var all = true
+            for v in ts.enums[i].variants {
+                if not fields_plain(ts, v.fields, mut cache) {
+                    all = false
+                    break
+                }
+            }
+            all
+        }
+        _ => true
+    }
+    cache[t.id] = yes
+    return yes
+}
+
+pub fn ty(o: Out, key: Str) -> types.Ty = types.Ty(id: o.core.types.by_key[key])
+
+fn add_type(mut ts: types.Types, key: Str, take shape: types.Shape) -> types.Ty {
+    if let id = ts.by_key.get(key) {
+        return types.Ty(id: id)
+    }
+    let t = types.Ty(id: ts.shapes.len())
+    ts.shapes.push(take shape)
+    ts.keys.push(key.copy())
+    ts.by_key[key.copy()] = t.id
+    return t
+}
+
+pub fn prepare(mut o: Out) {
+    let s = add_type(mut o.core.types, "Str", .Str)
+    let b = add_type(mut o.core.types, "Bool", .Bool)
+    let n = add_type(mut o.core.types, "Int", .Num("Int", true, 64, true))
+    let u = add_type(mut o.core.types, "()", .Unit)
+    let l = add_type(mut o.core.types, "List[Str]", .List(s))
+    o.names = [s.id: "MStr", b.id: "bool", n.id: "int64_t", u.id: "uint8_t", l.id: "MStrings"]
+    var cache: List[Bool?] = []
+    for _ in o.core.types.shapes {
+        cache.push(none)
+    }
+    for i, _ in o.core.types.shapes {
+        o.plain.push(is_plain(o.core.types, types.Ty(id: i), mut cache))
+    }
+    for i, f in o.core.fns {
+        o.functions.push("F{i}_{clean(f.name)}")
+    }
+}
+
+// A failing signature may never have been called.
+pub fn result(mut o: Out, ret: types.Ty, err: types.Ty?) -> types.Ty {
+    let e = err else return ret
+    let key = "{o.core.types.keys[ret.id]} ! {o.core.types.keys[e.id]}"
+    let t = add_type(mut o.core.types, key, .Res(ret, e))
+    if t.id == o.plain.len() {
+        o.plain.push(plain(o, ret) and plain(o, e))
+    }
+    return t
+}
+
+struct Layout {
+    size: Int
+    align: Int
+}
+
+fn round_up(n: Int, a: Int) -> Int = (n + a - 1) / a * a
+
+fn group(fields: List[Layout], union: Bool) -> Layout {
+    var size = 0
+    var align = 1
+    for f in fields {
+        size = if union {
+            max(size, f.size)
+        } else {
+            round_up(size, f.align) + f.size
+        }
+        align = max(align, f.align)
+    }
+    return Layout(size: round_up(max(size, 1), align), align: align)
+}
+
+fn record(o: Out, fields: List[types.FieldTy]) -> Layout {
+    var parts: List[Layout] = []
+    for f in fields {
+        parts.push(layout(o, f.type))
+    }
+    return group(parts, false)
+}
+
+fn layout(o: Out, t: types.Ty) -> Layout {
+    let byte = Layout(size: 1, align: 1)
+    return match o.core.types.shapes[t.id] {
+        .Num(_, _, bits, _) => Layout(size: bits / 8, align: bits / 8)
+        .Fn(_, _, _) => Layout(size: 8, align: 8)
+        .Struct(i) => record(o, o.core.types.structs[i].fields)
+        .Enum(i) => {
+            var parts: List[Layout] = []
+            for v in o.core.types.enums[i].variants {
+                parts.push(record(o, v.fields))
+            }
+            group([Layout(size: 4, align: 4), group(parts, true)], false)
+        }
+        .Opt(of) => group([byte, layout(o, of)], false)
+        .Res(ok, err) => group([byte, group([layout(o, ok), layout(o, err)], true)], false)
+        _ => byte
+    }
+}
+
+pub fn small(o: Out, t: types.Ty) -> Bool = plain(o, t) and layout(o, t).size <= 16
+pub fn read_arg(o: Out, t: types.Ty, x: Str) -> Str = if small(o, t) {
+    x.copy()
+} else {
+    "&{x}"
+}
+
+pub fn indirect(o: Out, p: core.Local) -> Bool {
+    match p.mode {
+        .Mut | .ViewMut | .View => return true
+        .Read => return not small(o, p.type)
+        .Own => return false
+    }
+}
+
+pub fn param(mut o: Out, t: types.Ty, mutable: Bool, id: Str) -> Str {
+    let c = ct(mut o, t)
+    if mutable {
+        return "{c} *restrict {id}"
+    }
+    if not small(o, t) {
+        return "const {c} *{id}"
+    }
+    return "{c} {id}"
+}
+
+fn suffix(o: Out, t: types.Ty) -> Str {
+    return match o.core.types.shapes[t.id] {
+        .Struct(i) => clean(o.core.types.structs[i].name)
+        .Enum(i) => clean(o.core.types.enums[i].name)
+        .List(_) => "list"
+        .Map(_, _) => "map"
+        .Opt(_) => "opt"
+        .Res(_, _) => "res"
+        .Fn(_, _, _) => "fn"
+        _ => trap("unknown type")
+    }
+}
+
+pub fn ct(mut o: Out, t: types.Ty) -> Str {
+    if let c = o.names.get(t.id) {
+        return c.copy()
+    }
+    match o.core.types.shapes[t.id] {
+        .Num(_, int, bits, signed) => {
+            if int {
+                return if signed {
+                    "int{bits}_t"
+                } else {
+                    "uint{bits}_t"
+                }
+            }
+            return if bits == 32 {
+                "float"
+            } else {
+                "double"
+            }
+        }
+        .Never => return "uint8_t"
+        _ => {}
+    }
+    let c = "T{o.names.len()}_{suffix(o, t)}"
+    o.names[t.id] = c.copy()
+    match o.core.types.shapes[t.id].copy() {
+        .Fn(params, ret, err) => {
+            var args: List[Str] = []
+            for p in params {
+                args.push(param(mut o, p.type, p.pass == types.Pass.Mut, ""))
+            }
+            if args.is_empty() {
+                args.push("void")
+            }
+            let r = result(mut o, ret, err)
+            let type = ct(mut o, r)
+            o.pointers.push("typedef {type} (*{c})({args.join(", ")});")
+        }
+        _ => {
+            o.forwards.push("typedef struct {c} {c};")
+            o.declarations.push(t)
+        }
+    }
+    return c
+}
+
+pub fn track(mut o: Out, t: types.Ty, x: Str, flag: Str, local: Str) -> Value {
+    var id: Int? = none
+    if not plain(o, t) {
+        id = o.owners.len()
+        o.owners.push(Owner(t: t, x: x.copy(), flag: flag.copy(), local: local.copy()))
+    }
+    return Value(t: t, x: x.copy(), owner: id)
+}
+
+pub fn fresh(mut o: Out, t: types.Ty, init: Str) -> Value {
+    let c = ct(mut o, t)
+    let x = declare(mut o, c, init)
+    return track(mut o, t, x, "", "")
+}
+
+pub fn give(mut o: Out, v: Value) -> Str {
+    if let id = v.owner {
+        o.owners[id].active = false
+    }
+    return v.x.copy()
+}
+
+pub fn release(mut o: Out, owner: Owner) {
+    if not owner.active {
+        return
+    }
+    if not owner.flag.is_empty() {
+        open(mut o, "if ({owner.flag})")
+    }
+    emit_types.drop(mut o, owner.t, owner.x)
+    if not owner.flag.is_empty() {
+        close(mut o)
+    }
+}
+
+pub fn unwind(mut o: Out, mark: Int) {
+    var i = o.owners.len()
+    while i > mark {
+        i -= 1
+        let owner = o.owners[i].copy()
+        release(mut o, owner)
+    }
+}
+
+pub fn end(mut o: Out, mark: Int) {
+    while o.owners.len() > mark {
+        let owner = o.owners.pop() else trap("missing owner")
+        release(mut o, owner)
+    }
+}
+
+pub fn local_value(mut o: Out, l: core.Var) -> Str {
+    let key = name(mut o, l)
+    if o.capturing and not o.inner.has(key) {
+        o.refs[key.copy()] = l
+        return "(*ctx->{key})"
+    }
+    if indirect(o, o.core.fns[o.current].locals[l.id]) {
+        return "(*{key})"
+    }
+    return key
+}
+
+pub fn local_owner(mut o: Out, l: core.Var) -> Owner? {
+    let key = name(mut o, l)
+    if o.refs.has(key) and o.core.fns[o.current].locals[l.id].taken {
+        let t = o.core.fns[o.current].locals[l.id].type
+        return Owner(t: t, x: local_value(mut o, l), flag: "(*ctx->live_{key})")
+    }
+    for owner in o.owners {
+        if owner.local == key {
+            return owner.copy()
+        }
+    }
+    return none
+}
+
+pub fn own(mut o: Out, l: core.Var, live: Bool) {
+    let p = o.core.fns[o.current].locals[l.id].copy()
+    if p.mode != core.Mode.Own or plain(o, p.type) {
+        return
+    }
+    let flag = if p.taken or not live {
+        declare(mut o, "bool", "{live}")
+    } else {
+        ""
+    }
+    let key = name(mut o, l)
+    _ = track(mut o, p.type, key, flag, key)
+}
+
+pub fn bind(mut o: Out, l: core.Var, x: Str) {
+    let p = o.core.fns[o.current].locals[l.id].copy()
+    let pointer = indirect(o, p)
+    let prefix = if pointer and p.mode != core.Mode.ViewMut {
+        "const "
+    } else {
+        ""
+    }
+    let star = if pointer {
+        " *"
+    } else {
+        ""
+    }
+    let addr = if pointer {
+        "&"
+    } else {
+        ""
+    }
+    let c = ct(mut o, p.type)
+    let key = name(mut o, l)
+    line(mut o, "{prefix}{c}{star} {key} = {addr}{x};")
+    own(mut o, l, true)
+}
+
+pub fn finish(mut o: Out, x: Str, failure: Bool, skip: Int?) {
+    let ret = o.core.fns[o.current].ret
+    let err = o.core.fns[o.current].err
+    let t = result(mut o, ret, err)
+    let c = ct(mut o, t)
+    let dest = if failure {
+        "failed = true, .error"
+    } else {
+        "value"
+    }
+    let value = if err != none {
+        "({c}){{.{dest} = {x}}}"
+    } else {
+        x.copy()
+    }
+    let r = declare(mut o, c, value)
+    var i = o.owners.len()
+    while i > 0 {
+        i -= 1
+        if skip == i {
+            continue
+        }
+        let owner = o.owners[i].copy()
+        release(mut o, owner)
+    }
+    line(mut o, "return {r};")
+}
+
+test "C strings preserve bytes and cannot form trigraphs" {
+    assert quote("a?\0\n\"\\🍋") == "\"a\\077\\000\\012\\042\\134\\360\\237\\215\\213\""
+    assert clean("a.🍋[b]") == "a____b_"
+}

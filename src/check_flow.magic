@@ -1,0 +1,350 @@
+use ast
+use check_ctx
+use check_types
+use core
+use errors
+use types
+
+pub fn expr(mut c: check_ctx.Ctx, at: ast.Pos, take kind: core.ExprKind, t: types.Ty) -> check_ctx.Info {
+    let e = core.Expr(id: c.f.exprs.len())
+    let pos = core.At(file: c.mod, line: at.line)
+    c.f.exprs.push(core.Expression(at: pos, type: t, kind: take kind))
+    return check_ctx.Info(e: e, t: t)
+}
+
+pub fn stmt(c: check_ctx.Ctx, at: ast.Pos, take kind: core.StmtKind) -> core.Stmt {
+    return core.Stmt(at: core.At(file: c.mod, line: at.line), kind: take kind)
+}
+
+pub fn local(mut c: check_ctx.Ctx, name: Str, t: types.Ty, mode: core.Mode) -> core.Var {
+    let l = core.Var(id: c.f.locals.len())
+    c.f.locals.push(core.Local(name: name.copy(), type: t, mode: mode))
+    c.locals.push(check_ctx.Local(at: ast.Pos(line: 1, col: 1), mutable: false))
+    return l
+}
+
+pub fn bind(mut c: check_ctx.Ctx, at: ast.Pos, name: Str, t: types.Ty, mode: core.Mode, mutable: Bool, kind: Str) -> core.Var ! errors.Error {
+    let l = local(mut c, name, t, mode)
+    if name == "_" { return l }
+    try check_types.spelling(c, at, name, kind)
+    if let old = c.flow.vars.get(name) {
+        if c.flow.scope.contains(old) {
+            fail check_ctx.oops(c, at, "`{name}` is already a name in this function.", "Give the new variable a different name.")
+        }
+    }
+    c.flow.vars[name.copy()] = l
+    c.flow.bindings[l.id] = true
+    c.flow.scope.push(l)
+    c.locals[l.id] = check_ctx.Local(at: at, mutable: mutable)
+    return l
+}
+
+pub fn finish(mut c: check_ctx.Ctx) {
+    for l in c.flow.scope {
+        if not c.locals[l.id].used and c.f.locals[l.id].name != "self" {
+            var fix = "Use it, remove it, or write `_` to throw the value away."
+            if c.note != "" { fix += " " + c.note }
+            let problem = check_ctx.oops(c, c.locals[l.id].at, "`{c.f.locals[l.id].name}` isn't used.", fix)
+            c.unused.push(take problem)
+        }
+    }
+}
+
+pub fn fork(mut c: check_ctx.Ctx) -> check_ctx.Flow {
+    let parent = c.flow.copy()
+    c.flow.scope.clear()
+    return parent
+}
+
+pub fn end_fork(mut c: check_ctx.Ctx, take parent: check_ctx.Flow) -> check_ctx.Flow {
+    let branch = c.flow.copy()
+    c.flow = take parent
+    return branch
+}
+
+// Only paths reaching the join count. Losing an owner on any such path is enough.
+pub fn join(mut c: check_ctx.Ctx, arms: List[check_ctx.Flow]) {
+    var gone: Map[Int, ast.Pos] = [:]
+    c.flow.alive = false
+    for arm in arms {
+        if not arm.alive { continue }
+        c.flow.alive = true
+        for id, at in arm.gone {
+            if c.flow.bindings.has(id) { gone[id] = at }
+        }
+    }
+    if c.flow.alive { c.flow.gone = take gone }
+}
+
+pub fn loop_start(mut c: check_ctx.Ctx) -> check_ctx.Flow {
+    let parent = fork(mut c)
+    c.loops.push(check_ctx.Loop(bindings: parent.bindings.copy(), gone: parent.gone.copy()))
+    return parent
+}
+
+pub fn back_edge(c: check_ctx.Ctx) ! errors.Error {
+    if not c.flow.alive { return }
+    let i = c.loops.len() - 1
+    for id, at in c.flow.gone {
+        if c.loops[i].bindings.has(id) and not c.loops[i].gone.has(id) {
+            fail check_ctx.oops(c, at, "`{c.f.locals[id].name}` was moved and may be gone on the next trip through this loop.",
+                "Give it a new value before continuing, or leave the loop after the move.")
+        }
+    }
+}
+
+pub fn end_loop(mut c: check_ctx.Ctx, take parent: check_ctx.Flow, skip: Bool) {
+    let entry = c.loops.pop() else trap("missing loop")
+    var exits = take entry.breaks
+    if skip { exits.insert(0, parent.copy()) }
+    c.flow = take parent
+    join(mut c, exits)
+}
+
+pub fn read(mut c: check_ctx.Ctx, at: ast.Pos, l: core.Var, replacing: Bool) -> check_ctx.Info ! errors.Error {
+    if not replacing {
+        c.locals[l.id].used = true
+        if let moved = c.flow.gone.get(l.id) {
+            let name = c.f.locals[l.id].name.copy()
+            if c.parts.has(moved) {
+                fail check_ctx.oops(c, at, "Taking a part of `{name}` on line {moved.line} ended the whole variable.",
+                    "Use `.copy()` on the field if you still need `{name}`.")
+            }
+            let fix = if c.locals[l.id].mutable {
+                "Give it a new value before using it again."
+            } else {
+                "Use it before the move, or make a copy there."
+            }
+            fail check_ctx.oops(c, at, "`{name}` was moved on line {moved.line}, so it's gone here.", fix)
+        }
+    }
+    let t = c.f.locals[l.id].type
+    return expr(mut c, at, .Local(l), t)
+}
+
+pub fn constant_view(mut c: check_ctx.Ctx, x: check_ctx.Info) -> check_ctx.Info {
+    c.values.views[x.e.id] = true
+    return x
+}
+
+fn is_view(c: check_ctx.Ctx, e: core.Expr) -> Bool {
+    if c.values.views.has(e.id) { return true }
+    match c.f.exprs[e.id].kind {
+        .Some(of) => return is_view(c, of)
+        .Else(of, _, _, value) => {
+            if is_view(c, of) { return true }
+            if let v = value { return is_view(c, v) }
+            return false
+        }
+        .Local(_) | .Field(_, _) | .Index(_, _) | .Slice(_, _, _) | .View(_) => return true
+        _ => return false
+    }
+}
+
+pub fn view(c: check_ctx.Ctx, x: check_ctx.Info) -> Bool = is_view(c, x.e)
+
+// Both sides of an else can supply the view. An index (-1) may reach any element.
+fn paths(c: check_ctx.Ctx, e: core.Expr) -> List[check_ctx.Path] {
+    match c.f.exprs[e.id].kind {
+        .Local(l) => return [check_ctx.Path(root: l)]
+        .Else(of, _, _, value) => {
+            var out = paths(c, of)
+            if let v = value {
+                for p in paths(c, v) { out.push(p.copy()) }
+            }
+            return out
+        }
+        .View(of) => {
+            match c.f.exprs[of.id].kind {
+                .Built(_, args, _) => return paths(c, args[0].value)
+                _ => trap("expected a built-in view")
+            }
+        }
+        .Some(of) => return paths(c, of)
+        .Slice(of, _, _) => return paths(c, of)
+        .Field(of, i) => {
+            var out = paths(c, of)
+            for mut p in out { p.steps.push(i) }
+            return out
+        }
+        .Index(of, _) => {
+            var out = paths(c, of)
+            for mut p in out { p.steps.push(-1) }
+            return out
+        }
+        _ => return []
+    }
+}
+
+fn overlap(a: check_ctx.Path, b: check_ctx.Path) -> Bool {
+    if a.root != b.root { return false }
+    for i in 0..min(a.steps.len(), b.steps.len()) {
+        if a.steps[i] < 0 or b.steps[i] < 0 { return true }
+        if a.steps[i] != b.steps[i] { return false }
+    }
+    return true
+}
+
+fn touch(mut c: check_ctx.Ctx, path: check_ctx.Path, at: ast.Pos, write: Bool) ! errors.Error {
+    if let task = c.task {
+        if not task.outer.contains(path.root) { return }
+        for prev in task.effects {
+            if prev.part != task.part and (prev.write or write) and overlap(prev.path, path) {
+                fail check_ctx.oops(c, at, "Two lines in `together` share `{c.f.locals[path.root.id].name}`, and one changes or takes it.",
+                    "Move one call outside the block, or pass a separate copy.")
+            }
+        }
+    } else {
+        return
+    }
+    var task = c.task.copy() else trap("missing task")
+    let part = task.part
+    task.effects.push(check_ctx.Effect(part: part, path: path.copy(), write: write))
+    c.task = take task
+}
+
+pub fn access(mut c: check_ctx.Ctx, x: check_ctx.Info, at: ast.Pos) ! errors.Error {
+    if c.task == none and c.flow.locks.is_empty() { return }
+    for path in paths(c, x.e) {
+        try touch(mut c, path, at, false)
+        for s in c.flow.locks {
+            if s.mode == "exclusive" and overlap(s.path, path) {
+                fail check_ctx.oops(c, at, "`{c.f.locals[path.root.id].name}` is being changed by this loop.",
+                    "Use the loop variable, or wait until the loop ends.")
+            }
+        }
+    }
+}
+
+pub fn hold(mut c: check_ctx.Ctx, x: check_ctx.Info, mode: Str, group: Int, at: ast.Pos) ! errors.Error {
+    for path in paths(c, x.e) {
+        if group != 0 {
+            for s in c.flow.locks {
+                if group == s.group and (mode == "mut" or s.mode == "mut") and overlap(s.path, path) {
+                    fail check_ctx.oops(c, at, "These arguments overlap at `{c.f.locals[path.root.id].name}`, and one is mutable.",
+                        "Pass separate values, or work out one argument before the call.")
+                }
+            }
+        }
+        c.flow.locks.push(check_ctx.Lock(path: path.copy(), mode: mode.copy(), group: group))
+    }
+}
+
+pub fn release(mut c: check_ctx.Ctx, n: Int) {
+    while c.flow.locks.len() > n { _ = c.flow.locks.pop() }
+}
+
+fn writable(mut c: check_ctx.Ctx, at: ast.Pos, path: check_ctx.Path, group: Int) ! errors.Error {
+    try touch(mut c, path, at, true)
+    for s in c.flow.locks {
+        if (group == 0 or s.group != group) and overlap(s.path, path) {
+            fail check_ctx.oops(c, at, "`{c.f.locals[path.root.id].name}` can't change or move while a view of it is in use.",
+                "Finish using the view first, or make a copy before this expression.")
+        }
+    }
+}
+
+fn base_name(c: check_ctx.Ctx, a: ast.Expr) -> Str? {
+    match c.modules[c.mod].tree.exprs[a.id].kind {
+        .Dot(of, _) => {
+            match c.modules[c.mod].tree.exprs[of.id].kind {
+                .Name(name) => return name.copy()
+                .TypeRef(t) => {
+                    match t.kind {
+                        .Name(_, name, _) => return name.copy()
+                        _ => return "undefined"
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    return none
+}
+
+fn base_var(c: check_ctx.Ctx, at: ast.Pos, a: ast.Expr, e: core.Expr) -> core.Var ! errors.Error {
+    var base = e
+    while true {
+        match c.f.exprs[base.id].kind {
+            .Field(of, _) => { base = of }
+            .Index(of, _) => {
+                if c.f.exprs[of.id].type == c.str { break }
+                base = of
+            }
+            .Local(l) => return l
+            _ => break
+        }
+    }
+    if let name = base_name(c, a) {
+        fail check_ctx.oops(c, at, "`{name}` isn't a mutable variable.", "Store the value in a `var` to change it.")
+    }
+    fail check_ctx.oops(c, at, "Only a mutable variable or a part of one can change.", "Use a `var`, a `mut` parameter or a mutable loop variable.")
+}
+
+pub fn change(mut c: check_ctx.Ctx, a: ast.Expr, x: check_ctx.Info, group: Int) ! errors.Error {
+    let at = check_ctx.pos(c, a)
+    let l = try base_var(c, at, a, x.e)
+    if not c.locals[l.id].mutable {
+        let fix = if c.f.locals[l.id].mode == core.Mode.Read { "Declare it as a `mut` parameter." } else { "Use `var` or make a mutable copy." }
+        fail check_ctx.oops(c, at, "`{c.f.locals[l.id].name}` isn't mutable.", fix)
+    }
+    let ps = paths(c, x.e)
+    if c.dropping == l and ps[0].steps.is_empty() {
+        fail check_ctx.oops(c, at, "Replacing `self` inside `drop` would call `drop` again.", "Change its fields separately.")
+    }
+    try writable(mut c, at, ps[0], group)
+}
+
+fn owner(c: check_ctx.Ctx, e: core.Expr) -> core.Var? {
+    match c.f.exprs[e.id].kind {
+        .Local(l) => {
+            if c.f.locals[l.id].mode == core.Mode.Own { return l }
+        }
+        _ => {}
+    }
+    return none
+}
+
+pub fn move(mut c: check_ctx.Ctx, at: ast.Pos, x: check_ctx.Info) -> check_ctx.Info ! errors.Error {
+    var root = x.e
+    while true {
+        match c.f.exprs[root.id].kind {
+            .Field(of, _) => { root = of }
+            _ => break
+        }
+        let t = c.f.exprs[root.id].type
+        if check_types.contains(c, t, .Drop) {
+            fail check_ctx.oops(c, at, "{check_types.quoted(c, t)} has a drop method or contains a value with one, so it can't be taken apart.",
+                "Move the whole value instead.")
+        }
+    }
+    let l = owner(c, root) else {
+        let ps = paths(c, x.e)
+        let what = if ps.is_empty() { "this value" } else { "a value from `{c.f.locals[ps[0].root.id].name}`" }
+        let fix = match c.f.exprs[x.e.id].kind {
+            .Index(_, _) => "Use `remove`, `pop` or `.copy()` instead."
+            _ => "Take an owned local variable, or make a copy with `.copy()`."
+        }
+        fail check_ctx.oops(c, at, "Can't take {what} here.", fix)
+    }
+    try writable(mut c, at, check_ctx.Path(root: l), 0)
+    c.f.locals[l.id].taken = true
+    c.flow.gone[l.id] = at
+    if x.e != root { c.parts[at] = true }
+    return expr(mut c, at, .Move(x.e), x.t)
+}
+
+pub fn own(mut c: check_ctx.Ctx, at: ast.Pos, x: check_ctx.Info, returning: Bool) -> check_ctx.Info ! errors.Error {
+    if check_types.plain(c, x.t) or not view(c, x) { return x }
+    if let l = owner(c, x.e) {
+        if returning { return try move(mut c, at, x) }
+        let name = c.f.locals[l.id].name.copy()
+        fail check_ctx.oops(c, at, "`{name}` owns memory, so it can't be in two places.",
+            "Give it away with `take {name}`, or make a second one with `{name}.copy()`.")
+    }
+    let ps = paths(c, x.e)
+    let what = if ps.is_empty() { "" } else { " of `{c.f.locals[ps[0].root.id].name}`" }
+    fail check_ctx.oops(c, at, "This is a view{what}, so it can't be kept as a new value.",
+        "Make a copy with `.copy()`, or take the whole value from its owner.")
+}

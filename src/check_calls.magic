@@ -1,0 +1,1042 @@
+use ast
+use check
+use check_ctx
+use check_expr
+use check_flow
+use check_types
+use core
+use errors
+use types
+
+enum Code {
+    Unit
+    Never
+    Any
+    Int
+    Float
+    U8
+    Bool
+    Str
+    Strings
+    Index
+    OptionalFloat
+    Maybe
+    Element
+    Taken
+    Compare
+    Key
+    Keys
+    Values
+}
+
+fn globals(name: Str) -> List[Code] {
+    return match name {
+        "print" => [.Unit, .Any]
+        "write" => [.Unit, .Any]
+        "print_err" => [.Unit, .Any]
+        "trap" => [.Never, .Str]
+        "args" => [.Strings]
+        "exit" => [.Never, .Int]
+        "clock" => [.Float]
+        "read_line" => [.Maybe]
+        "read_all" => [.Str]
+        "read_file" => [.Str, .Str]
+        "write_file" => [.Unit, .Str, .Str]
+        "is_file" => [.Bool, .Str]
+        "list_folder" => [.Strings, .Str]
+        "make_folder" => [.Unit, .Str]
+        "remove_file" => [.Unit, .Str]
+        "append_file" => [.Unit, .Str, .Str]
+        "run" => [.Int, .Str, .Strings]
+        "env" => [.Maybe, .Str]
+        _ => []
+    }
+}
+
+fn string_methods(name: Str) -> List[Code] {
+    return match name {
+        "len" => [.Int]
+        "is_empty" => [.Bool]
+        "contains" => [.Bool, .Str]
+        "starts_with" => [.Bool, .Str]
+        "ends_with" => [.Bool, .Str]
+        "find" => [.Index, .Str]
+        "trim" => [.Str]
+        "split" => [.Strings, .Str]
+        "lines" => [.Strings]
+        "upper" => [.Str]
+        "lower" => [.Str]
+        "repeat" => [.Str, .Int]
+        "replace" => [.Str, .Str, .Str]
+        "to_int" => [.Index]
+        "to_float" => [.OptionalFloat]
+        "push" => [.Unit, .Str]
+        "push_byte" => [.Unit, .U8]
+        "push_char" => [.Unit, .Int]
+        "clear" => [.Unit]
+        "reserve" => [.Unit, .Int]
+        _ => []
+    }
+}
+
+fn list_methods(name: Str) -> List[Code] {
+    return match name {
+        "len" => [.Int]
+        "is_empty" => [.Bool]
+        "push" => [.Unit, .Taken]
+        "pop" => [.Maybe]
+        "insert" => [.Unit, .Int, .Taken]
+        "remove" => [.Element, .Int]
+        "clear" => [.Unit]
+        "reserve" => [.Unit, .Int]
+        "swap" => [.Unit, .Int, .Int]
+        "reverse" => [.Unit]
+        "sort" => [.Unit]
+        "sort_by" => [.Unit, .Compare]
+        "contains" => [.Bool, .Element]
+        "find" => [.Index, .Element]
+        "join" => [.Str, .Str]
+        "first" => [.Maybe]
+        "last" => [.Maybe]
+        "get" => [.Maybe, .Int]
+        _ => []
+    }
+}
+
+fn map_methods(name: Str) -> List[Code] {
+    return match name {
+        "len" => [.Int]
+        "is_empty" => [.Bool]
+        "has" => [.Bool, .Key]
+        "get" => [.Maybe, .Key]
+        "remove" => [.Maybe, .Key]
+        "keys" => [.Keys]
+        "values" => [.Values]
+        "clear" => [.Unit]
+        _ => []
+    }
+}
+
+
+const maths = ["min", "max", "abs", "sqrt", "sin", "cos", "tan", "atan2", "exp", "ln", "pow", "floor", "ceil", "round"]
+
+pub fn builtin_names() -> List[Str] {
+    var out = "print write print_err trap args exit clock read_line read_all read_file write_file is_file list_folder make_folder remove_file append_file run env".split(" ")
+    for name in maths { out.push(name.copy()) }
+    return out
+}
+
+pub fn names(c: check_ctx.Ctx) -> List[Str] {
+    var out = c.flow.vars.keys()
+    for name in c.modules[c.mod].items.keys() { out.push(name.copy()) }
+    for name in builtin_names() { out.push(name.copy()) }
+    return out
+}
+
+pub fn ordered(c: check_ctx.Ctx, t: types.Ty) -> Bool {
+    return check_expr.is_num(c, t) or t == c.str or t == c.bool
+}
+
+fn methods(c: check_ctx.Ctx, t: types.Ty, name: Str) -> List[Code] {
+    match c.types.shapes[t.id] {
+        .Str => return string_methods(name)
+        .List(_) => return list_methods(name)
+        .Map(_, _) => return map_methods(name)
+        _ => return []
+    }
+}
+
+fn method_names(c: check_ctx.Ctx, t: types.Ty) -> List[Str] {
+    match c.types.shapes[t.id] {
+        .Str => return "len is_empty contains starts_with ends_with find trim split lines upper lower repeat replace to_int to_float push push_byte push_char clear reserve".split(" ")
+        .List(_) => return "len is_empty push pop insert remove clear reserve swap reverse sort sort_by contains find join first last get".split(" ")
+        .Map(_, _) => return "len is_empty has get remove keys values clear".split(" ")
+        _ => return []
+    }
+}
+
+struct Call {
+    at: ast.Pos
+    of: ast.Expr
+    args: List[ast.Arg] = []
+}
+
+fn positional(c: check_ctx.Ctx, a: Call) ! errors.Error {
+    for arg in a.args {
+        if let name = arg.name {
+            fail check_ctx.oops(c, check_ctx.pos(c, arg.value), "This call doesn't have a field called `{name}`.", "Pass the arguments in order, without field names.")
+        }
+    }
+}
+
+fn check_mode(c: check_ctx.Ctx, at: ast.Expr, pass: types.Pass) -> ast.Expr ! errors.Error {
+    match c.modules[c.mod].tree.exprs[at.id].kind {
+        .Mut(of) => {
+            if pass != types.Pass.Mut {
+                fail check_ctx.oops(c, check_ctx.pos(c, at), "This argument does not take `mut`.", "Remove `mut` here.")
+            }
+            return of
+        }
+        _ => {}
+    }
+    if pass == types.Pass.Mut {
+        fail check_ctx.oops(c, check_ctx.pos(c, at), "This argument needs `mut` because the function changes it.", "Pass a mutable variable with `mut` before its name.")
+    }
+    return at
+}
+
+struct Param {
+    pass: types.Pass = .Read
+    type: types.Ty? = none
+}
+
+struct Generic {
+    d: Int = -1
+    sub: Map[Str, types.Ty] = [:]
+    at: ast.Pos
+}
+
+enum Plan {
+    Known(params: List[Param])
+    Infer
+    Math(name: Str, floats: Bool, want: types.Ty?)
+}
+
+fn add(mut c: check_ctx.Ctx, group: Int, mut args: List[core.Arg], node: ast.Expr, pass: types.Pass, x: check_ctx.Info) ! errors.Error {
+    let at = check_ctx.pos(c, node)
+    var v = x
+    if pass == types.Pass.Take { v = try check_flow.own(mut c, at, x, false) }
+    if pass == types.Pass.Mut { try check_flow.change(mut c, node, v, group) }
+    // Numbers and booleans have been copied before the next argument runs.
+    if pass == types.Pass.Mut or (not check_expr.is_num(c, v.t) and v.t != c.bool) {
+        let mode = match pass {
+            .Read => "read"
+            .Mut => "mut"
+            .Take => "take"
+        }
+        try check_flow.hold(mut c, v, mode, group, at)
+    }
+    args.push(core.Arg(pass: pass, value: v.e))
+}
+
+fn arguments_for(mut c: check_ctx.Ctx, a: Call, receiver: check_ctx.Info?, mode: types.Pass, plan: Plan, mut gen: Generic) -> List[core.Arg] ! errors.Error {
+    let n = c.flow.locks.len()
+    c.group += 1
+    let group = c.group
+    var args: List[core.Arg] = []
+    if let r = receiver { try add(mut c, group, mut args, a.of, mode, r) }
+    for i, arg in a.args {
+        let at = arg.value
+        var pass = types.Pass.Read
+        let v = match plan {
+            .Known(params) => {
+                pass = params[i].pass
+                let node = try check_mode(c, at, pass)
+                try check_expr.value(mut c, node, params[i].type)
+            }
+            .Infer => {
+                let p = c.decls[gen.d].params[i].copy()
+                pass = check_ctx.pass(p.mode)
+                let node = try check_mode(c, at, pass)
+                try generic_value(mut c, mut gen, p.type, node)
+            }
+            .Math(name, floats, want) => {
+                var t = want
+                if i > 0 { t = c.f.exprs[args[0].value.id].type }
+                let x = try check_expr.value(mut c, at, t)
+                let valid = match c.types.shapes[x.t.id] {
+                    .Num(_, integer, _, _) => not floats or not integer
+                    _ => false
+                }
+                if not valid {
+                    let need = if floats { "a floating-point number" } else { "a number" }
+                    let fix = if floats { "Use `Float(...)` to convert a number." } else { "Pass a number here." }
+                    fail check_ctx.oops(c, check_ctx.pos(c, at), "`{name}` needs {need}, but got {check_types.quoted(c, x.t)}.", fix)
+                }
+                x
+            }
+        }
+        try add(mut c, group, mut args, at, pass, v)
+    }
+    check_flow.release(mut c, n)
+    return args
+}
+
+fn known_args(mut c: check_ctx.Ctx, a: Call, take params: List[Param], receiver: check_ctx.Info?, mode: types.Pass) -> List[core.Arg] ! errors.Error {
+    var gen = Generic(at: a.at)
+    return try arguments_for(mut c, a, receiver, mode, .Known(take params), mut gen)
+}
+
+fn built_type(mut c: check_ctx.Ctx, at: ast.Pos, code: Code, element: types.Ty, key: types.Ty) -> types.Ty? ! errors.Error {
+    let str = c.str
+    let int = c.int
+    let float = c.float
+    let boolean = c.bool
+    match code {
+        .Any => return none
+        .Unit => return c.unit
+        .Never => return c.never
+        .Int => return int
+        .Float => return float
+        .Bool => return boolean
+        .U8 => return c.u8
+        .Str => return str
+        .Strings => return try check_types.list_of(mut c, str, at)
+        .Index => return try check_types.optional(mut c, int, at)
+        .OptionalFloat => return try check_types.optional(mut c, float, at)
+        .Maybe => return try check_types.optional(mut c, element, at)
+        .Element | .Taken => return element
+        .Compare => {
+            let p = types.ParamTy(pass: .Read, type: element)
+            return try check_types.function_of(mut c, [p, p], boolean, none, at)
+        }
+        .Key => return key
+        .Keys => {
+            try check_types.can_copy(c, at, key)
+            return try check_types.list_of(mut c, key, at)
+        }
+        .Values => {
+            try check_types.can_copy(c, at, element)
+            return try check_types.list_of(mut c, element, at)
+        }
+    }
+}
+
+fn built(mut c: check_ctx.Ctx, a: Call, name: Str, receiver: check_ctx.Info?) -> check_ctx.Info ! errors.Error {
+    try positional(c, a)
+    var element = c.str
+    var key = c.str
+    var prefix = ""
+    let spec = if let r = receiver {
+        match c.types.shapes[r.t.id] {
+            .Str => { prefix = "Str." }
+            .List(of) => {
+                prefix = "List."
+                element = of
+            }
+            .Map(from, to) => {
+                prefix = "Map."
+                key = from
+                element = to
+            }
+            _ => trap("expected a built-in method")
+        }
+        methods(c, r.t, name)
+    } else { globals(name) }
+    try check_types.arity(c, a.at, name, spec.len() - 1, a.args.len(), "argument")
+    if name == "join" and element != c.str {
+        let str = c.str
+        let strings = try check_types.list_of(mut c, str, a.at)
+        let r = receiver else trap("missing list")
+        fail check_types.mismatch(c, a.at, strings, r.t)
+    }
+    if name == "sort" and not ordered(c, element) {
+        fail check_ctx.oops(c, a.at, "{check_types.quoted(c, element)} has no built-in sort order.", "Use `sort_by` with a comparison function.")
+    }
+    if name == "contains" or name == "find" { try check_types.comparable(c, a.at, element) }
+    var params: List[Param] = []
+    for i in 1..spec.len() {
+        let pass = if spec[i] == Code.Taken { types.Pass.Take } else { types.Pass.Read }
+        params.push(Param(pass: pass, type: try built_type(mut c, a.at, spec[i], element, key)))
+    }
+    let mode = match name {
+        "push" | "push_byte" | "push_char" | "clear" | "reserve" | "pop" | "insert" | "remove" | "swap" | "reverse" | "sort" | "sort_by" => types.Pass.Mut
+        _ => types.Pass.Read
+    }
+    let args = try known_args(mut c, a, take params, receiver, mode)
+    let ret = (try built_type(mut c, a.at, spec[0], element, key)) else trap("missing result type")
+    var err: types.Ty? = none
+    match name {
+        "read_file" | "write_file" | "list_folder" | "make_folder" | "remove_file" | "append_file" | "run" => { err = check_types.io_error(mut c) }
+        _ => {}
+    }
+    let t = try check_types.result(mut c, ret, err, a.at)
+    let x = check_flow.expr(mut c, a.at, .Built(prefix + name, take args, []), t)
+    match name {
+        "trim" | "first" | "last" | "get" => return check_flow.expr(mut c, a.at, .View(x.e), t)
+        _ => return x
+    }
+}
+
+fn integer(c: check_ctx.Ctx, t: types.Ty) -> Bool {
+    match c.types.shapes[t.id] {
+        .Num(_, int, _, _) => return int
+        _ => return false
+    }
+}
+
+fn math(mut c: check_ctx.Ctx, a: Call, name: Str, want: types.Ty?) -> check_ctx.Info ! errors.Error {
+    try positional(c, a)
+    let floats = name != "min" and name != "max" and name != "abs"
+    let count = if ["min", "max", "atan2", "pow"].contains(name) { 2 } else { 1 }
+    try check_types.arity(c, a.at, name, count, a.args.len(), "argument")
+    var t: types.Ty? = none
+    if let w = want {
+        if check_expr.is_num(c, w) { t = w }
+    }
+    let first_int = match c.modules[c.mod].tree.exprs[a.args[0].value.id].kind {
+        .Int(_) => true
+        _ => false
+    }
+    if first_int {
+        if t == none and count == 2 { t = try check_expr.hint(mut c, a.args[1].value) }
+        if floats and (t == none or integer(c, t else c.int)) { t = c.float }
+    }
+    var gen = Generic(at: a.at)
+    let args = try arguments_for(mut c, a, none, .Read, .Math(name.copy(), floats, t), mut gen)
+    let ret = c.f.exprs[args[0].value.id].type
+    return check_flow.expr(mut c, a.at, .Built(name.copy(), take args, []), ret)
+}
+
+fn filled(mut c: check_ctx.Ctx, a: Call, type: ast.Type, want: types.Ty?) -> check_ctx.Info ! errors.Error {
+    try positional(c, a)
+    try check_types.arity(c, a.at, "List.filled", 2, a.args.len(), "argument")
+    var source = want
+    match type.kind {
+        .Name(_, _, args) => {
+            if not args.is_empty() { source = try check_types.resolve(mut c, type) }
+        }
+        _ => {}
+    }
+    var t: types.Ty? = none
+    if let w = source {
+        match c.types.shapes[w.id] {
+            .List(of) => { t = of }
+            _ => {}
+        }
+    }
+    let params = [Param(type: c.int), Param(type: t)]
+    let args = try known_args(mut c, a, take params, none, .Read)
+    let elem = c.f.exprs[args[1].value.id].type
+    try check_types.can_copy(c, a.at, elem)
+    let ret = try check_types.list_of(mut c, elem, a.at)
+    return check_flow.expr(mut c, a.at, .Built("List.filled", take args, [elem]), ret)
+}
+
+fn convert(mut c: check_ctx.Ctx, a: Call, type: ast.Type, wrap: Bool) -> check_ctx.Info ! errors.Error {
+    try positional(c, a)
+    try check_types.arity(c, a.at, type_name(type), 1, a.args.len(), "argument")
+    let t = try check_types.resolve(mut c, type)
+    let of = try check_expr.value(mut c, a.args[0].value, none)
+    if not check_expr.is_num(c, t) or not check_expr.is_num(c, of.t) or (wrap and not (integer(c, t) and integer(c, of.t))) {
+        let suffix = if wrap { " with wrap" } else { "" }
+        let fix = if wrap { "Use `wrap` only between integers." } else { "Use a number on both sides of a conversion." }
+        fail check_ctx.oops(c, a.at, "Can't convert {check_types.quoted(c, of.t)} to {check_types.quoted(c, t)}{suffix}.", fix)
+    }
+    return check_flow.expr(mut c, a.at, .Conv(of.e, wrap), t)
+}
+
+
+fn generics(c: check_ctx.Ctx, d: Int, owner: types.Ty?, explicit: List[types.Ty], at: ast.Pos) -> Generic ! errors.Error {
+    var gen = Generic(d: d, at: at)
+    if let t = owner {
+        if let info = c.info.get(t.id) { gen.sub = info.sub.copy() }
+    }
+    if not explicit.is_empty() {
+        try check_types.arity(c, at, c.decls[d].name, c.decls[d].generics.len(), explicit.len(), "type argument")
+        for i, name in c.decls[d].generics { gen.sub[name.copy()] = explicit[i] }
+    }
+    return gen
+}
+
+fn infer(c: check_ctx.Ctx, mut gen: Generic, a: ast.Type, t: types.Ty) {
+    match a.kind {
+        .Unit => {}
+        .Opt(of) => infer(c, mut gen, of, check_expr.optional_of(c, t) else t)
+        .Fn(params, ret, err) => {
+            match c.types.shapes[t.id] {
+                .Fn(actual, result, error) => {
+                    for i, p in params {
+                        if i < actual.len() { infer(c, mut gen, p.type, actual[i].type) }
+                    }
+                    if let r = ret { infer(c, mut gen, r, result) }
+                    if let e = err {
+                        if let other = error { infer(c, mut gen, e, other) }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .Name(module, name, args) => {
+            if module == none and c.decls[gen.d].generics.contains(name) and not gen.sub.has(name) {
+                gen.sub[name.copy()] = t
+            }
+            if args.is_empty() { return }
+            match c.types.shapes[t.id] {
+                .List(of) => infer(c, mut gen, args[0], of)
+                .Map(from, to) => {
+                    infer(c, mut gen, args[0], from)
+                    if args.len() > 1 { infer(c, mut gen, args[1], to) }
+                }
+                _ => {
+                    if let info = c.info.get(t.id) {
+                        for i, arg in args {
+                            if i < info.args.len() { infer(c, mut gen, arg, info.args[i]) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn known(c: check_ctx.Ctx, gen: Generic, a: ast.Type) -> Bool {
+    match a.kind {
+        .Unit => {}
+        .Opt(of) => return known(c, gen, of)
+        .Fn(params, ret, err) => {
+            for p in params {
+                if not known(c, gen, p.type) { return false }
+            }
+            if let r = ret {
+                if not known(c, gen, r) { return false }
+            }
+            if let e = err { return known(c, gen, e) }
+        }
+        .Name(module, name, args) => {
+            if module == none and c.decls[gen.d].generics.contains(name) and not gen.sub.has(name) { return false }
+            for arg in args {
+                if not known(c, gen, arg) { return false }
+            }
+        }
+    }
+    return true
+}
+
+fn get(c: check_ctx.Ctx, gen: Generic) -> List[types.Ty] ! errors.Error {
+    var out: List[types.Ty] = []
+    for name in c.decls[gen.d].generics {
+        let t = gen.sub.get(name) else {
+            let f = c.decls[gen.d].name.copy()
+            fail check_ctx.oops(c, gen.at, "Can't work out `{name}` for `{f}`.", "Write the type arguments after the name, as in `{f}[Int]`.")
+        }
+        out.push(t)
+    }
+    return out
+}
+
+// Parameter types use the declaration's module. Arguments use the caller's.
+fn resolve_param(mut c: check_ctx.Ctx, gen: Generic, a: ast.Type) -> types.Ty ! errors.Error {
+    let module = c.mod
+    let sub = c.sub.copy()
+    c.mod = c.decls[gen.d].mod
+    c.sub = gen.sub.copy()
+    let t = try check_types.resolve(mut c, a)
+    c.mod = module
+    c.sub = take sub
+    return t
+}
+
+fn generic_value(mut c: check_ctx.Ctx, mut gen: Generic, a: ast.Type, node: ast.Expr) -> check_ctx.Info ! errors.Error {
+    if known(c, gen, a) {
+        let t = try resolve_param(mut c, gen, a)
+        return try check_expr.value(mut c, node, t)
+    }
+    let x = try check_expr.value(mut c, node, none)
+    infer(c, mut gen, a, x.t)
+    if not known(c, gen, a) { _ = try get(c, gen) }
+    let t = try resolve_param(mut c, gen, a)
+    return try check_expr.coerce(mut c, node, x, t)
+}
+
+fn invoke(mut c: check_ctx.Ctx, a: Call, d: Int, explicit: List[types.Ty], owner: types.Ty?, receiver: check_ctx.Info?, want: types.Ty?) -> check_ctx.Info ! errors.Error {
+    let name = c.decls[d].name.copy()
+    let mode = c.decls[d].receiver
+    let external = c.decls[d].kind == check_ctx.Kind.Extern
+    if name == "drop" and owner != none {
+        fail check_ctx.oops(c, a.at, "`drop` runs automatically and cannot be called directly.", "Let the value go out of scope.")
+    }
+    if mode != none and receiver == none {
+        fail check_ctx.oops(c, a.at, "`{name}` needs a value for `self`.", "Call it on a value of this type.")
+    }
+    if mode == none and receiver != none {
+        let t = owner else trap("missing owner")
+        fail check_ctx.oops(c, a.at, "`{name}` doesn't take a receiver.", "Call it on {check_types.quoted(c, t)} instead.")
+    }
+    try positional(c, a)
+    try check_types.arity(c, a.at, name, c.decls[d].params.len(), a.args.len(), "argument")
+    if external and not c.flow.in_wild {
+        fail check_ctx.oops(c, a.at, "Calling the C function `{name}` needs a wild block.", "Put this call inside `wild {{ ... }}`.")
+    }
+    var gen = try generics(c, d, owner, explicit, a.at)
+    // Hints must not run a later argument before an earlier one.
+    if not c.decls[d].generics.is_empty() {
+        for i, arg in a.args {
+            if let t = try check_expr.hint(mut c, arg.value) { infer(c, mut gen, c.decls[d].params[i].type, t) }
+        }
+        if let w = want {
+            if let ret = c.decls[d].ret { infer(c, mut gen, ret, w) }
+        }
+    }
+    let pass = check_ctx.pass(mode else ast.Mode.Read)
+    let args = try arguments_for(mut c, a, receiver, pass, .Infer, mut gen)
+    let ts = try get(c, gen)
+    let id = try check.signature(mut c, d, owner, ts, a.at)
+    if external {
+        let ret = c.externs[id].ret
+        return check_flow.expr(mut c, a.at, .Extern(take name, take args), ret)
+    }
+    let ret = c.fns[id].ret
+    let err = c.fns[id].err
+    let t = try check_types.result(mut c, ret, err, a.at)
+    return check_flow.expr(mut c, a.at, .Call(id, take args), t)
+}
+
+pub fn reference(mut c: check_ctx.Ctx, a: ast.Expr, d: Int, explicit: List[types.Ty], owner: types.Ty?, want: types.Ty?) -> check_ctx.Info ! errors.Error {
+    let at = check_ctx.pos(c, a)
+    let external = c.decls[d].kind == check_ctx.Kind.Extern
+    if external or c.decls[d].receiver != none {
+        let what = if external { "extern function" } else { "method" }
+        fail check_ctx.oops(c, at, "The {what} `{c.decls[d].name}` can't be used as a function value here.", "Wrap the call in a function without a receiver.")
+    }
+    var gen = try generics(c, d, owner, explicit, at)
+    if let w = want {
+        match c.types.shapes[w.id] {
+            .Fn(params, ret, _) => {
+                for i, p in c.decls[d].params {
+                    if i < params.len() { infer(c, mut gen, p.type, params[i].type) }
+                }
+                if let r = c.decls[d].ret { infer(c, mut gen, r, ret) }
+            }
+            _ => {}
+        }
+    }
+    let ts = try get(c, gen)
+    let id = try check.signature(mut c, d, owner, ts, at)
+    var params: List[types.ParamTy] = []
+    for i in 0..c.fns[id].params {
+        let pass = match c.fns[id].locals[i].mode {
+            .Own => types.Pass.Take
+            .Mut => types.Pass.Mut
+            _ => types.Pass.Read
+        }
+        params.push(types.ParamTy(pass: pass, type: c.fns[id].locals[i].type))
+    }
+    let ret = c.fns[id].ret
+    let err = c.fns[id].err
+    let t = try check_types.function_of(mut c, params, ret, err, at)
+    return check_flow.expr(mut c, at, .FnRef(id), t)
+}
+
+fn pointer(mut c: check_ctx.Ctx, a: Call, of: check_ctx.Info) -> check_ctx.Info ! errors.Error {
+    match c.types.shapes[of.t.id].copy() {
+        .Fn(params, ret, err) => {
+            try positional(c, a)
+            try check_types.arity(c, a.at, "function", params.len(), a.args.len(), "argument")
+            let n = c.flow.locks.len()
+            try check_flow.hold(mut c, of, "read", 0, a.at)
+            var expected: List[Param] = []
+            for p in params { expected.push(Param(pass: p.pass, type: p.type)) }
+            let args = try known_args(mut c, a, take expected, none, .Read)
+            check_flow.release(mut c, n)
+            let t = try check_types.result(mut c, ret, err, a.at)
+            return check_flow.expr(mut c, a.at, .CallPtr(of.e, take args), t)
+        }
+        _ => fail check_ctx.oops(c, a.at, "A value of type {check_types.quoted(c, of.t)} can't be called.", "Use a function name before the parentheses.")
+    }
+}
+
+
+struct Layout {
+    d: Int = -1
+    t: types.Ty? = none
+    name: Str = ""
+    variant: Int = -1
+    names: List[Str] = []
+    fields: List[types.Ty] = []
+}
+
+fn variant_index(c: check_ctx.Ctx, at: ast.Pos, name: Str, variant: Str?, options: List[Str]) -> Int ! errors.Error {
+    let v = (variant else fail check_ctx.oops(c, at, "`{name}` needs a variant.", "Name a variant after the enum and a dot.")).copy()
+    return options.find(v) else fail check_types.unknown(c, at, "variant", v, options)
+}
+
+fn fields(mut layout: Layout, resolved: List[types.FieldTy]) {
+    for f in resolved {
+        layout.names.push(f.name.copy())
+        layout.fields.push(f.type)
+    }
+}
+
+fn layout(mut c: check_ctx.Ctx, at: ast.Pos, type: ast.Type?, variant: Str?, want: types.Ty?) -> Layout ! errors.Error {
+    var out = Layout()
+    if let a = type {
+        match a.kind {
+            .Name(module, name, args) => {
+                if module == none and (check_types.built_types.contains(name) or c.sub.has(name)) {
+                    out.t = try check_types.resolve(mut c, a)
+                } else {
+                    let d = try check_types.type_decl(mut c, a)
+                    out.d = d
+                    if not args.is_empty() or c.decls[d].generics.is_empty() {
+                        out.t = try check_types.resolve(mut c, a)
+                    } else if let w = want {
+                        if c.info.has(w.id) and c.info[w.id].d == d { out.t = w }
+                    }
+                }
+            }
+            _ => { out.t = try check_types.resolve(mut c, a) }
+        }
+    } else {
+        if let w = want {
+            let t = check_expr.optional_of(c, w) else w
+            match c.types.shapes[t.id] {
+                .Enum(_) => { out.t = t }
+                _ => {}
+            }
+        }
+        if out.t == none {
+            let v = (variant else "").copy()
+            fail check_ctx.oops(c, at, "The variant `{v}` needs an enum type.", "Write the enum name before the dot.")
+        }
+    }
+    let resolved = out.t
+    if let t = resolved {
+        if let info = c.info.get(t.id) { out.d = info.d }
+        out.name = check_types.show(c, t)
+        match c.types.shapes[t.id] {
+            .Enum(i) => {
+                var options: List[Str] = []
+                for v in c.types.enums[i].variants { options.push(v.name.copy()) }
+                let k = try variant_index(c, at, out.name, variant, options)
+                out.variant = k
+                fields(mut out, c.types.enums[i].variants[k].fields)
+                return out
+            }
+            .Struct(i) => {
+                if variant == none {
+                    fields(mut out, c.types.structs[i].fields)
+                    return out
+                }
+            }
+            _ => {}
+        }
+    } else {
+        let d = out.d
+        out.name = c.decls[d].name.copy()
+        if c.decls[d].kind == check_ctx.Kind.Enum {
+            var options: List[Str] = []
+            for v in c.decls[d].variants { options.push(v.name.copy()) }
+            let k = try variant_index(c, at, out.name, variant, options)
+            out.variant = k
+            for f in c.decls[d].variants[k].fields { out.names.push(f.name.copy()) }
+            return out
+        }
+        if variant == none {
+            for f in c.decls[d].fields { out.names.push(f.name.copy()) }
+            return out
+        }
+    }
+    let what = if variant != none { "an enum" } else { "a struct" }
+    fail check_ctx.oops(c, at, "`{out.name}` isn't {what}.", "Check the type and constructor name.")
+}
+
+// Evaluate the fields in source order even when their storage order differs.
+fn reorder(mut c: check_ctx.Ctx, at: ast.Pos, t: types.Ty, names: List[Str], values: Map[Int, check_ctx.Info], take ordered: List[core.Expr]) -> check_ctx.Info {
+    var body: List[core.Stmt] = []
+    let out = check_flow.local(mut c, "result", t, .Own)
+    for k, v in values {
+        let l = check_flow.local(mut c, names[k], v.t, .Own)
+        body.push(check_flow.stmt(c, at, .Let(l, v.e)))
+        let x = check_flow.expr(mut c, at, .Local(l), v.t)
+        if check_types.plain(c, v.t) {
+            ordered[k] = x.e
+        } else {
+            ordered[k] = check_flow.expr(mut c, at, .Move(x.e), v.t).e
+            c.f.locals[l.id].taken = true
+        }
+    }
+    let place = check_flow.expr(mut c, at, .Local(out), t)
+    let result = check_flow.expr(mut c, at, .Make(take ordered), t)
+    body.push(check_flow.stmt(c, at, .Set(place.e, result.e)))
+    return check_flow.expr(mut c, at, .Do(take body, out), t)
+}
+
+fn construct(mut c: check_ctx.Ctx, a: Call, type: ast.Type?, variant: Str?, want: types.Ty?) -> check_ctx.Info ! errors.Error {
+    let def = try layout(mut c, a.at, type, variant, want)
+    let d = def.d
+    let i = def.variant
+    var gen = Generic(d: d, at: a.at)
+    if let v = variant { try check_types.arity(c, a.at, v, def.names.len(), a.args.len(), "field") }
+    var values: Map[Int, check_ctx.Info] = [:]
+    for j, arg in a.args {
+        let at = check_ctx.pos(c, arg.value)
+        var k = j
+        if let n = arg.name {
+            k = def.names.find(n) else fail check_types.unknown(c, at, "field", n, def.names)
+        } else if i < 0 {
+            fail check_ctx.oops(c, at, "`{def.name}` needs a name for each field.", "Write the field name, a colon and its value.")
+        }
+        if i >= 0 and k != j {
+            let v = (variant else "").copy()
+            fail check_ctx.oops(c, at, "The next field of `{v}` is `{def.names[j]}`.", "Keep the fields in the order used by the enum.")
+        }
+        if values.has(k) {
+            fail check_ctx.oops(c, at, "The field `{def.names[k]}` appears twice.", "Give it just one value.")
+        }
+        let x = if def.t != none {
+            try check_expr.value(mut c, arg.value, def.fields[k])
+        } else {
+            let field = if i >= 0 { c.decls[d].variants[i].fields[k].type.copy() } else { c.decls[d].fields[k].type.copy() }
+            try generic_value(mut c, mut gen, field, arg.value)
+        }
+        values[k] = try check_flow.own(mut c, at, x, false)
+    }
+    let t = def.t else {
+        let ts = try get(c, gen)
+        try check_types.instance(mut c, d, ts, a.at)
+    }
+    var ordered: List[core.Expr] = []
+    for k, name in def.names {
+        if not values.has(k) {
+            if d < 0 or i >= 0 or c.decls[d].fields[k].value == none {
+                fail check_ctx.oops(c, a.at, "The field `{name}` is missing from {check_types.quoted(c, t)}.", "Give `{name}` a value here or a default in the struct.")
+            }
+            values[k] = try check.initializer(mut c, t, k)
+        }
+        ordered.push(values[k].e)
+    }
+    if i >= 0 { return check_flow.expr(mut c, a.at, .Variant(i, take ordered), t) }
+    var j = 0
+    for k, _ in values {
+        if k != j { return reorder(mut c, a.at, t, def.names, values, take ordered) }
+        j += 1
+    }
+    return check_flow.expr(mut c, a.at, .Make(take ordered), t)
+}
+
+
+fn method_id(c: check_ctx.Ctx, t: types.Ty, name: Str) -> Int? {
+    if let info = c.info.get(t.id) {
+        for d in c.decls[info.d].fns {
+            if c.decls[d].name == name { return d }
+        }
+    }
+    return none
+}
+
+fn field_index(c: check_ctx.Ctx, t: types.Ty, name: Str) -> Int? {
+    match c.types.shapes[t.id] {
+        .Struct(i) => {
+            for k, f in c.types.structs[i].fields {
+                if f.name == name { return k }
+            }
+        }
+        _ => {}
+    }
+    return none
+}
+
+pub fn field(mut c: check_ctx.Ctx, a: ast.Expr, of: check_ctx.Info) -> check_ctx.Info ! errors.Error {
+    let at = check_ctx.pos(c, a)
+    let name = match c.modules[c.mod].tree.exprs[a.id].kind {
+        .Dot(_, n) => n.copy()
+        _ => trap("expected a field")
+    }
+    let t = of.t
+    let index = field_index(c, t, name)
+    if let k = index {
+        let type = match c.types.shapes[t.id] {
+            .Struct(i) => c.types.structs[i].fields[k].type
+            _ => trap("expected a struct")
+        }
+        return check_flow.expr(mut c, at, .Field(of.e, k), type)
+    }
+    if not methods(c, t, name).is_empty() or method_id(c, t, name) != none {
+        fail check_ctx.oops(c, at, "`{name}` is a method.", "Call it with `.{name}()`.")
+    }
+    var choices: List[Str] = []
+    match c.types.shapes[t.id] {
+        .Struct(i) => {
+            for f in c.types.structs[i].fields { choices.push(f.name.copy()) }
+        }
+        _ => {}
+    }
+    fail check_types.unknown(c, at, "field", name, choices)
+}
+
+fn method(mut c: check_ctx.Ctx, a: Call, of: ast.Expr, owner: types.Ty, receiver: check_ctx.Info?, explicit: List[types.Ty], want: types.Ty?, ref: Bool) -> check_ctx.Info ! errors.Error {
+    let name = match c.modules[c.mod].tree.exprs[of.id].kind {
+        .Dot(_, n) => n.copy()
+        _ => trap("expected a method")
+    }
+    let builtin = not methods(c, owner, name).is_empty()
+    if not explicit.is_empty() and (name == "copy" or builtin) {
+        try check_types.arity(c, a.at, name, 0, explicit.len(), "type argument")
+    }
+    if let r = receiver {
+        if name == "copy" {
+            try check_types.arity(c, a.at, "copy", 0, a.args.len(), "argument")
+            try check_types.can_copy(c, a.at, owner)
+            return check_flow.expr(mut c, a.at, .Copy(r.e), owner)
+        }
+        if builtin { return try built(mut c, a, name, r) }
+    }
+    if let d = method_id(c, owner, name) {
+        if ref { return try reference(mut c, of, d, explicit, owner, want) }
+        return try invoke(mut c, a, d, explicit, owner, receiver, want)
+    }
+    if let r = receiver {
+        if field_index(c, owner, name) != none {
+            let f = try field(mut c, of, r)
+            return try pointer(mut c, a, f)
+        }
+    }
+    var choices: List[Str] = []
+    if let info = c.info.get(owner.id) {
+        for d in c.decls[info.d].fns { choices.push(c.decls[d].name.copy()) }
+    }
+    for n in method_names(c, owner) { choices.push(n.copy()) }
+    choices.push("copy")
+    fail check_types.unknown(c, check_ctx.pos(c, of), "method", name, choices)
+}
+
+pub fn all_types(c: check_ctx.Ctx, args: List[ast.Expr]) -> Bool {
+    for arg in args {
+        match c.modules[c.mod].tree.exprs[arg.id].kind {
+            .TypeRef(_) => {}
+            _ => return false
+        }
+    }
+    return true
+}
+
+pub fn explicit_types(mut c: check_ctx.Ctx, a: ast.Expr) -> List[types.Ty] ! errors.Error {
+    let args = match c.modules[c.mod].tree.exprs[a.id].kind {
+        .Index(_, args) => args.copy()
+        _ => trap("expected type arguments")
+    }
+    var out: List[types.Ty] = []
+    for arg in args {
+        let type = match c.modules[c.mod].tree.exprs[arg.id].kind {
+            .TypeRef(t) => t.copy()
+            _ => fail check_ctx.oops(c, check_ctx.pos(c, arg), "A type argument needs a type name.", "Use a type such as `Int` inside the brackets.")
+        }
+        out.push(try check_types.resolve(mut c, type))
+    }
+    return out
+}
+
+fn type_name(type: ast.Type) -> Str {
+    match type.kind {
+        .Name(_, name, _) => return name.copy()
+        _ => return ""
+    }
+}
+
+pub fn is_constant(mut c: check_ctx.Ctx, of: ast.Expr, type: ast.Type) -> Bool ! errors.Error {
+    let at = check_ctx.pos(c, of)
+    match type.kind {
+        .Name(module, name, _) => {
+            let d = (try check_types.item(mut c, at, module, name)) else return false
+            return c.decls[d].kind == check_ctx.Kind.Const
+        }
+        _ => return false
+    }
+}
+
+fn as_call(c: check_ctx.Ctx, a: ast.Expr) -> Call {
+    let at = check_ctx.pos(c, a)
+    match c.modules[c.mod].tree.exprs[a.id].kind {
+        .Call(of, args) => return Call(at: at, of: of, args: args.copy())
+        _ => return Call(at: at, of: a)
+    }
+}
+
+fn type_application(c: check_ctx.Ctx, of: ast.Expr) -> ast.Expr? {
+    match c.modules[c.mod].tree.exprs[of.id].kind {
+        .Index(base, args) => {
+            if not all_types(c, args) { return none }
+            match c.modules[c.mod].tree.exprs[base.id].kind {
+                .Name(name) => {
+                    if c.flow.vars.has(name) { return none }
+                }
+                _ => {}
+            }
+            return base
+        }
+        _ => return none
+    }
+}
+
+fn named_call(mut c: check_ctx.Ctx, a: Call, of: ast.Expr, module: Str?, name: Str, explicit: List[types.Ty], want: types.Ty?, ref: Bool) -> check_ctx.Info ! errors.Error {
+    let at = check_ctx.pos(c, of)
+    if let d = try check_types.item(mut c, at, module, name) {
+        if c.decls[d].kind == check_ctx.Kind.Fn or c.decls[d].kind == check_ctx.Kind.Extern {
+            if ref { return try reference(mut c, of, d, explicit, none, want) }
+            return try invoke(mut c, a, d, explicit, none, none, want)
+        }
+    } else if module == none {
+        if not explicit.is_empty() { try check_types.arity(c, a.at, name, 0, explicit.len(), "type argument") }
+        if maths.contains(name) { return try math(mut c, a, name, want) }
+        if not globals(name).is_empty() { return try built(mut c, a, name, none) }
+        fail check_types.unknown(c, at, "function", name, names(c))
+    }
+    let x = try check_expr.value(mut c, of, none)
+    return try pointer(mut c, a, x)
+}
+
+fn numeric(c: check_ctx.Ctx, type: ast.Type) -> Bool {
+    match type.kind {
+        .Name(module, name, _) => {
+            if module != none { return false }
+            if check_types.numbers.contains(name) { return true }
+            if let t = c.sub.get(name) { return check_expr.is_num(c, t) }
+        }
+        _ => {}
+    }
+    return false
+}
+
+pub fn call(mut c: check_ctx.Ctx, node: ast.Expr, want: types.Ty?, ref: Bool) -> check_ctx.Info ! errors.Error {
+    let a = as_call(c, node)
+    var of = a.of
+    var explicit: List[types.Ty] = []
+    if let base = type_application(c, of) {
+        explicit = try explicit_types(mut c, of)
+        of = base
+    }
+    let kind = c.modules[c.mod].tree.exprs[of.id].kind.copy()
+    match kind {
+        .Variant(name) => return try construct(mut c, a, none, name, want)
+        .TypeRef(t) => {
+            if not explicit.is_empty() { try check_types.arity(c, a.at, type_name(t), 0, explicit.len(), "type argument") }
+            if numeric(c, t) { return try convert(mut c, a, t, false) }
+            return try construct(mut c, a, t, none, want)
+        }
+        .Dot(base, name) => {
+            let target = c.modules[c.mod].tree.exprs[base.id].kind.copy()
+            match target {
+                .TypeRef(t) => {
+                    if not (try is_constant(mut c, base, t)) {
+                        match t.kind {
+                            .Name(module, n, _) => {
+                                if module == none and n == "List" and name == "filled" { return try filled(mut c, a, t, want) }
+                                if module == none and name == "wrap" { return try convert(mut c, a, t, true) }
+                            }
+                            _ => {}
+                        }
+                        if name[0] >= 'A' and name[0] <= 'Z' { return try construct(mut c, a, t, name, want) }
+                        let owner = try check_types.resolve(mut c, t)
+                        return try method(mut c, a, of, owner, none, explicit, want, ref)
+                    }
+                }
+                .Name(module) => {
+                    if not c.flow.vars.has(module) and c.modules[c.mod].uses.has(module) {
+                        return try named_call(mut c, a, of, module, name, explicit, want, ref)
+                    }
+                }
+                _ => {}
+            }
+            let receiver = try check_expr.value(mut c, base, none)
+            return try method(mut c, a, of, receiver.t, receiver, explicit, want, ref)
+        }
+        .Name(name) => {
+            if not c.flow.vars.has(name) { return try named_call(mut c, a, of, none, name, explicit, want, ref) }
+        }
+        _ => {}
+    }
+    let x = try check_expr.value(mut c, of, none)
+    return try pointer(mut c, a, x)
+}
+

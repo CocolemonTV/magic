@@ -1,0 +1,417 @@
+use ast
+use check_ctx
+use check_expr
+use check_flow
+use check_match
+use check_types
+use core
+use errors
+use types
+
+pub enum Branch {
+    Scoped
+    Value(result: core.Var, want: types.Ty?)
+}
+
+fn condition(mut c: check_ctx.Ctx, at: ast.Pos, test: ast.Condition, yes: List[ast.Stmt],
+    no: List[ast.Stmt], mut action: Branch) -> core.Stmt ! errors.Error {
+    var want: types.Ty? = c.bool
+    if test.name != none { want = none }
+    let cond = try check_expr.check_expr(mut c, test.cond, want, check_ctx.Options())
+    let parent = check_flow.fork(mut c)
+    var binding: core.Var? = none
+    if let name = test.name {
+        let t = match c.types.shapes[cond.t.id] {
+            .Opt(of) => of
+            _ => fail check_ctx.oops(c, check_ctx.pos(c, test.cond),
+                "This binding needs an optional value, but got {check_types.quoted(c, cond.t)}.",
+                "Use a value with a `?` type, or test a Bool without `let`.")
+        }
+        try check_flow.hold(mut c, cond, "freeze", 0, at)
+        let mode = if check_flow.view(c, cond) { core.Mode.View } else { core.Mode.Own }
+        binding = try check_flow.bind(mut c, at, name, t, mode, false, "variable")
+    }
+    let left = try branch(mut c, yes, at, mut action)
+    let first = check_flow.end_fork(mut c, take parent)
+    let outer = check_flow.fork(mut c)
+    let right = try branch(mut c, no, at, mut action)
+    let second = check_flow.end_fork(mut c, take outer)
+    check_flow.join(mut c, [take first, take second])
+    if let l = binding {
+        return check_flow.stmt(c, at, .IfLet(l, cond.e, take left, take right))
+    }
+    return check_flow.stmt(c, at, .If(cond.e, take left, take right))
+}
+
+fn scoped(mut c: check_ctx.Ctx, nodes: List[ast.Stmt]) -> List[core.Stmt] ! errors.Error {
+    let body = try block(mut c, nodes)
+    check_flow.finish(mut c)
+    return body
+}
+
+pub fn branch(mut c: check_ctx.Ctx, nodes: List[ast.Stmt], at: ast.Pos, mut action: Branch) -> List[core.Stmt] ! errors.Error {
+    let current = action
+    match current {
+        .Scoped => return try scoped(mut c, nodes)
+        .Value(out, want) => {
+            var tail: ast.Expr? = none
+            var end = at
+            if let last = nodes.last() {
+                end = last.at
+                match last.kind {
+                    .Do(value) => { tail = value }
+                    _ => {}
+                }
+            }
+            var n = nodes.len()
+            if tail != none { n -= 1 }
+            var body = try block(mut c, nodes[0..n])
+            if let a = tail {
+                let pos = check_ctx.pos(c, a)
+                let x = try check_expr.check_expr(mut c, a, want, check_ctx.Options(exit: true))
+                let value = try check_flow.own(mut c, pos, x, false)
+                if value.t == c.never {
+                    body.push(discard(c, end, value))
+                } else {
+                    // Only an arm that reaches the join can choose the result type.
+                    action = .Value(out, value.t)
+                    c.f.locals[out.id].type = value.t
+                    let place = check_flow.expr(mut c, end, .Local(out), value.t)
+                    body.push(check_flow.stmt(c, end, .Set(place.e, value.e)))
+                }
+            } else if c.flow.alive {
+                fail check_ctx.oops(c, end, "This branch ends without a value.",
+                    "Put a value at the end of the block or leave with `return`.")
+            }
+            check_flow.finish(mut c)
+            return body
+        }
+    }
+}
+
+pub fn choice(mut c: check_ctx.Ctx, a: ast.Expr, want: types.Ty?) -> check_ctx.Info ! errors.Error {
+    let at = check_ctx.pos(c, a)
+    let initial = want else c.unit
+    let out = check_flow.local(mut c, "result", initial, .Own)
+    var action = Branch.Value(out, want)
+    let kind = c.modules[c.mod].tree.exprs[a.id].kind.copy()
+    let node = match kind {
+        .Match(on, arms) => try check_match.check_match(mut c, at, on, arms, mut action)
+        .IfVal(b) => try condition(mut c, at, b.test, b.yes, b.no else trap("missing else"), mut action)
+        _ => trap("expected a choice")
+    }
+    let t = c.f.locals[out.id].type
+    return check_flow.expr(mut c, at, .Do([take node], out), t)
+}
+
+fn record_break(mut c: check_ctx.Ctx) {
+    let i = c.loops.len() - 1
+    let path = c.flow.copy()
+    c.loops[i].breaks.push(take path)
+}
+
+fn while_loop(mut c: check_ctx.Ctx, at: ast.Pos, test: ast.Condition, nodes: List[ast.Stmt]) -> core.Stmt ! errors.Error {
+    let parent = check_flow.loop_start(mut c)
+    let bool = c.bool
+    var cond: core.Expr = core.Expr(id: 0)
+    var body: List[core.Stmt] = []
+    if test.name != none {
+        cond = check_flow.expr(mut c, at, .Bool(true), bool).e
+        var action = Branch.Scoped
+        let stop = ast.Stmt(at: at, kind: .Break)
+        body.push(try condition(mut c, at, test, nodes, [take stop], mut action))
+    } else {
+        cond = (try check_expr.check_expr(mut c, test.cond, bool, check_ctx.Options())).e
+        let forever = match c.f.exprs[cond.id].kind {
+            .Bool(value) => value
+            _ => false
+        }
+        if not forever { record_break(mut c) }
+        body = try scoped(mut c, nodes)
+    }
+    try check_flow.back_edge(c)
+    check_flow.end_loop(mut c, take parent, false)
+    return check_flow.stmt(c, at, .While(cond, take body))
+}
+
+fn loop_name(mut c: check_ctx.Ctx, at: ast.Pos, name: ast.Binding, t: types.Ty, mode: core.Mode) -> core.Var ! errors.Error {
+    return try check_flow.bind(mut c, at, name.name, t, mode, name.mutable, "loop name")
+}
+
+fn for_loop(mut c: check_ctx.Ctx, at: ast.Pos, names: List[ast.Binding], over: ast.Expr, nodes: List[ast.Stmt]) -> core.Stmt ! errors.Error {
+    let pos = check_ctx.pos(c, over)
+    var start = over
+    var end: ast.Expr? = none
+    var closed = false
+    match c.modules[c.mod].tree.exprs[over.id].kind {
+        .Range(l, r, inclusive) => {
+            start = l
+            end = r
+            closed = inclusive
+        }
+        _ => {}
+    }
+    var want: types.Ty? = none
+    if let r = end { want = try check_expr.hint(mut c, r) }
+    let from = try check_expr.check_expr(mut c, start, want, check_ctx.Options())
+    let t = from.t
+    var to: core.Expr? = none
+    var key: types.Ty? = none
+    var element = c.u8
+    if let r = end {
+        to = (try check_expr.check_expr(mut c, r, t, check_ctx.Options())).e
+        let integer = match c.types.shapes[t.id] {
+            .Num(_, int, _, _) => int
+            _ => false
+        }
+        if not integer {
+            fail check_ctx.oops(c, pos, "A loop range needs integers.", "Use integer bounds with the same type.")
+        }
+    } else {
+        match c.types.shapes[t.id] {
+            .Map(k, v) => {
+                key = k
+                element = v
+            }
+            .List(of) => { element = of }
+            .Str => {}
+            _ => fail check_ctx.oops(c, pos, "Can't loop over {check_types.quoted(c, t)}.",
+                "Use a List, Map, Str or integer range.")
+        }
+    }
+    let range = end != none
+    if names.is_empty() or names.len() > (if range { 1 } else { 2 }) {
+        fail check_ctx.oops(c, at, "This loop has the wrong number of names.",
+            if range { "Give the range one name." } else { "Use one or two names." })
+    }
+    let last = names.len() - 1
+    for i, v in names {
+        if v.mutable and (i != last or range or t == c.str or (key != none and i == 0)) {
+            fail check_ctx.oops(c, at, "`{v.name}` is a key, index or byte and can't be mutable.",
+                "Remove `mut`, or change a list element or a map value.")
+        }
+    }
+    let mutable = names[last].mutable
+    if mutable { try check_flow.change(mut c, over, from, 0) }
+    let parent = check_flow.loop_start(mut c)
+    if not range {
+        try check_flow.hold(mut c, from, if mutable { "exclusive" } else { "freeze" }, 0, pos)
+    }
+    let mode = if mutable { core.Mode.ViewMut } else { core.Mode.View }
+    let node = if let r = to {
+        let l = try loop_name(mut c, at, names[0], t, .Own)
+        core.StmtKind.Range(l, from.e, r, closed, try scoped(mut c, nodes))
+    } else if let k = key {
+        let l = try loop_name(mut c, at, names[0], k, .View)
+        var val: core.Var? = none
+        if last == 1 { val = try loop_name(mut c, at, names[1], element, mode) }
+        core.StmtKind.EachMap(l, val, from.e, try scoped(mut c, nodes))
+    } else {
+        var index: core.Var? = none
+        let int = c.int
+        if last == 1 { index = try loop_name(mut c, at, names[0], int, .Own) }
+        let l = try loop_name(mut c, at, names[last], element, mode)
+        core.StmtKind.Each(index, l, from.e, try scoped(mut c, nodes))
+    }
+    try check_flow.back_edge(c)
+    check_flow.end_loop(mut c, take parent, true)
+    return check_flow.stmt(c, at, take node)
+}
+
+fn assign(mut c: check_ctx.Ctx, at: ast.Pos, op: Str, target: ast.Expr, a: ast.Expr) -> core.Stmt ! errors.Error {
+    let set = op == "="
+    let n = c.flow.locks.len()
+    let want = try check_expr.hint(mut c, target)
+    let value = try check_expr.check_expr(mut c, a, want, check_ctx.Options())
+    let pos = check_ctx.pos(c, a)
+    if set { _ = try check_flow.own(mut c, pos, value, false) }
+    if not check_types.plain(c, value.t) { try check_flow.hold(mut c, value, "read", 0, pos) }
+    let options = check_ctx.Options(replacing: set, inserting: set)
+    let place = try check_expr.check_expr(mut c, target, none, options)
+    try check_flow.change(mut c, target, place, 0)
+    if place.t != value.t { fail check_types.mismatch(c, pos, place.t, value.t) }
+    check_flow.release(mut c, n)
+    if set {
+        match c.f.exprs[place.e.id].kind {
+            .Local(l) => { _ = c.flow.gone.remove(l.id) }
+            _ => {}
+        }
+        return check_flow.stmt(c, at, .Set(place.e, value.e))
+    }
+    _ = try check_expr.operation(c, at, op[0..op.len() - 1], place.t)
+    return check_flow.stmt(c, at, .SetOp(op.copy(), place.e, value.e))
+}
+
+pub fn discard(c: check_ctx.Ctx, at: ast.Pos, x: check_ctx.Info) -> core.Stmt {
+    match c.f.exprs[x.e.id].kind {
+        .Built(name, args, _) => {
+            if name == "trap" { return check_flow.stmt(c, at, .Trap(args[0].value)) }
+        }
+        _ => {}
+    }
+    return check_flow.stmt(c, at, .Drop(x.e))
+}
+
+fn used(c: check_ctx.Ctx, at: ast.Pos, x: check_ctx.Info) ! errors.Error {
+    match c.types.shapes[x.t.id] {
+        .Opt(_) => fail check_ctx.oops(c, at, "The optional result {check_types.quoted(c, x.t)} isn't used.",
+            "Use `if let` or `else`, or write `_ =` before the expression.")
+        _ => {}
+    }
+}
+
+fn check_together(mut c: check_ctx.Ctx, at: ast.Pos, tasks: List[ast.Task]) -> core.Stmt ! errors.Error {
+    if c.task != none {
+        fail check_ctx.oops(c, at, "A second `together` cannot start inside this call.",
+            "Move it to a separate function.")
+    }
+    c.uses_threads = true
+    var task = check_ctx.Task(outer: c.flow.vars.values())
+    var parts: List[core.Task] = []
+    for i, part in tasks {
+        match c.modules[c.mod].tree.exprs[part.call.id].kind {
+            .Call(_, _) => {}
+            _ => fail check_ctx.oops(c, part.at, "Each line in `together` needs a call without `try` or `else`.",
+                "Call a function directly on this line.")
+        }
+        let parent = check_flow.fork(mut c)
+        task.part = i
+        c.task = take task
+        let call = try check_expr.check_expr(mut c, part.call, none, check_ctx.Options(failing: true))
+        task = (c.task else trap("missing task")).copy()
+        c.task = none
+        match c.types.shapes[call.t.id] {
+            .Res(_, _) => fail check_ctx.oops(c, part.at, "A call in `together` can fail.",
+                "Handle its error inside a separate function first.")
+            _ => {}
+        }
+        match c.f.exprs[call.e.id].kind {
+            .Call(_, _) | .CallPtr(_, _) | .Built(_, _, _) | .Extern(_, _) => {}
+            _ => fail check_ctx.oops(c, part.at, "A line in `together` must call a function and cannot return a view.",
+                "Use a function that returns its own value.")
+        }
+        if part.name == none { try used(c, part.at, call) }
+        let child = check_flow.end_fork(mut c, take parent)
+        c.flow.gone = take child.gone
+        parts.push(core.Task(name: none, call: call.e))
+    }
+    // The calls run together, so none of them can see another's result.
+    for i, p in tasks {
+        if let name = p.name {
+            let t = c.f.exprs[parts[i].call.id].type
+            parts[i].name = try check_flow.bind(mut c, p.at, name, t, .Own, false, "variable")
+        }
+    }
+    return check_flow.stmt(c, at, .Together(take parts))
+}
+
+fn leave(mut c: check_ctx.Ctx, at: ast.Pos, a: ast.Expr?, failing: Bool) -> core.Stmt ! errors.Error {
+    if not c.in_fn or c.task != none {
+        fail check_ctx.oops(c, at, "This expression cannot leave the surrounding function.",
+            "Move this statement into a function of its own.")
+    }
+    var t = c.f.ret
+    if failing {
+        t = c.f.err else fail check_ctx.oops(c, at, "This function cannot fail.",
+            "Declare its error type after `!` or return a value.")
+    }
+    var value: core.Expr? = none
+    if let e = a {
+        let x = try check_expr.check_expr(mut c, e, t, check_ctx.Options(hint: true, exit: true))
+        if x.t == c.never { return discard(c, at, x) }
+        if t == c.unit and x.t != c.unit {
+            fail check_ctx.oops(c, at, "This function can't return a {check_types.quoted(c, x.t)} value.",
+                "Declare the return type after `->` or leave out the value.")
+        }
+        let pos = check_ctx.pos(c, e)
+        let owned = try check_flow.own(mut c, pos, x, true)
+        value = (try check_expr.coerce(mut c, e, owned, t)).e
+    } else if t != c.unit {
+        fail check_ctx.oops(c, at, "This return needs a value of type {check_types.quoted(c, t)}.",
+            "Write the value after `return`.")
+    }
+    c.flow.alive = false
+    if failing { return check_flow.stmt(c, at, .Fail(value else trap("missing error"))) }
+    return check_flow.stmt(c, at, .Return(value))
+}
+
+fn statement(mut c: check_ctx.Ctx, a: ast.Stmt) -> core.Stmt ! errors.Error {
+    let at = a.at
+    match a.kind {
+        .Let(name, mutable, type, e) => {
+            var want: types.Ty? = none
+            if let t = type { want = try check_types.resolve(mut c, t) }
+            let x = try check_expr.check_expr(mut c, e, want, check_ctx.Options())
+            let pos = check_ctx.pos(c, e)
+            let value = try check_flow.own(mut c, pos, x, false)
+            let l = try check_flow.bind(mut c, at, name, value.t, .Own, mutable, "variable")
+            return check_flow.stmt(c, at, .Let(l, value.e))
+        }
+        .Set(op, place, value) => return try assign(mut c, at, op, place, value)
+        .Drop(e) => {
+            let x = try check_expr.check_expr(mut c, e, none, check_ctx.Options(failing: true, exit: true))
+            return discard(c, at, x)
+        }
+        .Do(e) => {
+            let kind = c.modules[c.mod].tree.exprs[e.id].kind.copy()
+            match kind {
+                .Match(on, arms) => {
+                    var action = Branch.Scoped
+                    let pos = check_ctx.pos(c, e)
+                    return try check_match.check_match(mut c, pos, on, arms, mut action)
+                }
+                _ => {}
+            }
+            let x = try check_expr.check_expr(mut c, e, none, check_ctx.Options(exit: true))
+            try used(c, at, x)
+            return discard(c, at, x)
+        }
+        .If(b) => {
+            var action = Branch.Scoped
+            if let no = b.no { return try condition(mut c, at, b.test, b.yes, no, mut action) }
+            return try condition(mut c, at, b.test, b.yes, [], mut action)
+        }
+        .While(test, body) => return try while_loop(mut c, at, test, body)
+        .For(names, over, body) => return try for_loop(mut c, at, names, over, body)
+        .Return(value) => return try leave(mut c, at, value, false)
+        .Fail(value) => return try leave(mut c, at, value, true)
+        .Break | .Continue => {
+            let stop = a.kind == ast.StmtKind.Break
+            if c.loops.is_empty() or c.task != none {
+                let word = if stop { "break" } else { "continue" }
+                fail check_ctx.oops(c, at, "`{word}` needs a surrounding loop.", "Use it inside a `while` or `for` loop.")
+            }
+            if stop { record_break(mut c) } else { try check_flow.back_edge(c) }
+            c.flow.alive = false
+            if stop { return check_flow.stmt(c, at, .Break) }
+            return check_flow.stmt(c, at, .Continue)
+        }
+        .Wild(nodes) => {
+            let parent = check_flow.fork(mut c)
+            c.flow.in_wild = true
+            let body = try scoped(mut c, nodes)
+            let path = check_flow.end_fork(mut c, take parent)
+            check_flow.join(mut c, [take path])
+            return check_flow.stmt(c, at, .Block(take body))
+        }
+        .Together(parts) => return try check_together(mut c, at, parts)
+        .Assert(e, source) => {
+            let bool = c.bool
+            let cond = try check_expr.check_expr(mut c, e, bool, check_ctx.Options())
+            var sides: core.Sides? = none
+            match c.f.exprs[cond.e.id].kind {
+                .Bin(op, l, r) => {
+                    if op == "==" { sides = core.Sides(left: l, right: r) }
+                }
+                _ => {}
+            }
+            return check_flow.stmt(c, at, .Assert(cond.e, source.copy(), sides))
+        }
+    }
+}
+
+pub fn block(mut c: check_ctx.Ctx, nodes: List[ast.Stmt]) -> List[core.Stmt] ! errors.Error {
+    var body: List[core.Stmt] = []
+    for a in nodes { body.push(try statement(mut c, a)) }
+    return body
+}

@@ -1,0 +1,310 @@
+// Keep the tables flat so that recursive types and long expression chains
+// don't need recursion in the writer. References say which table to use.
+use core
+use types
+use json
+use check
+
+fn quote(s: Str) -> Str = json.write(json.Value.String(s.copy()))
+
+fn number(n: Int?) -> Str {
+    if let i = n { return "{i}" }
+    return "null"
+}
+
+fn ty(t: types.Ty?) -> Str {
+    if let x = t { return "{{\"ty\":{x.id}}}" }
+    return "null"
+}
+
+fn local(v: core.Var?) -> Str {
+    if let x = v { return "{{\"var\":{x.id}}}" }
+    return "null"
+}
+
+fn ref(e: core.Expr?) -> Str {
+    if let x = e {
+        if x.id >= 0 { return "{{\"expr\":{x.id}}}" }
+    }
+    return "null"
+}
+
+fn pass(p: types.Pass) -> Str {
+    return match p {
+        .Read => "read"
+        .Mut => "mut"
+        .Take => "take"
+    }
+}
+
+fn mode(m: core.Mode) -> Str {
+    return match m {
+        .Own => "own"
+        .Read => "read"
+        .Mut => "mut"
+        .View => "view"
+        .ViewMut => "viewmut"
+    }
+}
+
+fn array(take items: List[Str]) -> Str = "[{items.join(",")}]"
+
+fn type_list(ts: List[types.Ty]) -> Str {
+    var out: List[Str] = []
+    for t in ts { out.push(ty(t)) }
+    return array(take out)
+}
+
+fn fields(fs: List[types.FieldTy]) -> Str {
+    var out: List[Str] = []
+    for f in fs {
+        out.push("{{\"name\":{quote(f.name)},\"t\":{ty(f.type)},\"boxed\":{f.boxed}}}")
+    }
+    return array(take out)
+}
+
+fn shape(ts: types.Types, s: types.Shape) -> Str {
+    match s {
+        .Unit => return "{{\"k\":\"unit\"}}"
+        .Never => return "{{\"k\":\"never\"}}"
+        .Bool => return "{{\"k\":\"bool\"}}"
+        .Str => return "{{\"k\":\"str\"}}"
+        .Num(name, int, bits, signed) => {
+            return "{{\"k\":\"num\",\"name\":{quote(name)},\"int\":{int},\"bits\":{bits},\"signed\":{signed}}}"
+        }
+        .List(of) => return "{{\"k\":\"list\",\"of\":{ty(of)}}}"
+        .Map(from, to) => return "{{\"k\":\"map\",\"from\":{ty(from)},\"to\":{ty(to)}}}"
+        .Opt(of) => return "{{\"k\":\"opt\",\"of\":{ty(of)}}}"
+        .Res(ok, err) => return "{{\"k\":\"res\",\"ok\":{ty(ok)},\"err\":{ty(err)}}}"
+        .Fn(params, ret, err) => {
+            var ps: List[Str] = []
+            for p in params {
+                ps.push("{{\"mode\":\"{pass(p.pass)}\",\"t\":{ty(p.type)}}}")
+            }
+            return "{{\"k\":\"fn\",\"params\":{array(take ps)},\"ret\":{ty(ret)},\"err\":{ty(err)}}}"
+        }
+        .Struct(i) => {
+            let name = quote(ts.structs[i].name)
+            let fs = fields(ts.structs[i].fields)
+            let drop = number(ts.structs[i].drop)
+            let text = number(ts.structs[i].text)
+            return "{{\"k\":\"struct\",\"name\":{name},\"fields\":{fs},\"drop\":{drop},\"text\":{text}}}"
+        }
+        .Enum(i) => {
+            var vs: List[Str] = []
+            for v in ts.enums[i].variants {
+                vs.push("{{\"name\":{quote(v.name)},\"fields\":{fields(v.fields)}}}")
+            }
+            let name = quote(ts.enums[i].name)
+            let text = number(ts.enums[i].text)
+            return "{{\"k\":\"enum\",\"name\":{name},\"variants\":{array(take vs)},\"text\":{text}}}"
+        }
+    }
+}
+
+fn refs(es: List[core.Expr]) -> Str {
+    var out: List[Str] = []
+    for e in es { out.push(ref(e)) }
+    return array(take out)
+}
+
+fn arguments(args: List[core.Arg]) -> Str {
+    var out: List[Str] = []
+    for a in args {
+        out.push("{{\"mode\":\"{pass(a.pass)}\",\"value\":{ref(a.value)}}}")
+    }
+    return array(take out)
+}
+
+fn expression(k: core.ExprKind) -> Str {
+    match k {
+        .Int(digits) => return "\"int\",\"value\":{quote(digits)}"
+        .Float(value) => return "\"float\",\"value\":{value}"
+        .Bool(value) => return "\"bool\",\"value\":{value}"
+        .Str(value) => return "\"str\",\"value\":{quote(value)}"
+        .None => return "\"none\""
+        .Unit => return "\"unit\""
+        .Local(v) => return "\"local\",\"local\":{local(v)}"
+        .Field(of, i) => return "\"field\",\"of\":{ref(of)},\"i\":{i}"
+        .Index(of, at) => return "\"index\",\"of\":{ref(of)},\"at\":{ref(at)}"
+        .Slice(of, from, to) => return "\"slice\",\"of\":{ref(of)},\"from\":{ref(from)},\"to\":{ref(to)}"
+        .View(of) => return "\"view\",\"of\":{ref(of)}"
+        .Copy(of) => return "\"copy\",\"of\":{ref(of)}"
+        .Move(of) => return "\"move\",\"of\":{ref(of)}"
+        .Bin(op, l, r) => return "\"bin\",\"op\":{quote(op)},\"l\":{ref(l)},\"r\":{ref(r)}"
+        .Un(op, of) => return "\"un\",\"op\":{quote(op)},\"of\":{ref(of)}"
+        .And(l, r) => return "\"and\",\"l\":{ref(l)},\"r\":{ref(r)}"
+        .Or(l, r) => return "\"or\",\"l\":{ref(l)},\"r\":{ref(r)}"
+        .Call(id, args) => return "\"call\",\"fn\":{id},\"args\":{arguments(args)}"
+        .CallPtr(of, args) => return "\"callptr\",\"of\":{ref(of)},\"args\":{arguments(args)}"
+        .FnRef(id) => return "\"fnref\",\"fn\":{id}"
+        .Extern(name, args) => return "\"extern\",\"name\":{quote(name)},\"args\":{arguments(args)}"
+        .Built(name, args, ts) => {
+            var out = "\"built\",\"name\":{quote(name)},\"args\":{arguments(args)}"
+            if not ts.is_empty() { out += ",\"T\":{type_list(ts)}" }
+            return out
+        }
+        .Make(fs) => return "\"make\",\"fields\":{refs(fs)}"
+        .Variant(i, fs) => return "\"variant\",\"i\":{i},\"fields\":{refs(fs)}"
+        .Some(of) => return "\"some\",\"of\":{ref(of)}"
+        .List(items) => return "\"list\",\"items\":{refs(items)}"
+        .MapLit(items) => {
+            var pairs: List[Str] = []
+            for p in items { pairs.push("[{ref(p.key)},{ref(p.value)}]") }
+            return "\"maplit\",\"items\":{array(take pairs)}"
+        }
+        .Try(of) => return "\"try\",\"of\":{ref(of)}"
+        .Else(of, err, body, value) => {
+            return "\"else\",\"of\":{ref(of)},\"err\":{local(err)},\"body\":{block(body)},\"value\":{ref(value)}"
+        }
+        .Do(body, result) => return "\"do\",\"body\":{block(body)},\"local\":{local(result)}"
+        .Text(parts) => {
+            var ps: List[Str] = []
+            for p in parts {
+                match p {
+                    .Text(s) => ps.push(quote(s))
+                    .Value(v) => ps.push(ref(v))
+                }
+            }
+            return "\"text\",\"parts\":{array(take ps)}"
+        }
+        .Conv(of, wrap) => return "\"conv\",\"of\":{ref(of)},\"wrap\":{wrap}"
+    }
+}
+
+fn pattern(p: core.Check) -> Str {
+    return match p {
+        .Variant(i) => "{{\"variant\":{i}}}"
+        .None => "{{\"none\":true}}"
+        .Some => "{{\"some\":true}}"
+        .Lit(v) => "{{\"lit\":{ref(v)}}}"
+        .Range(l, r, closed) => "{{\"from\":{ref(l)},\"to\":{ref(r)},\"closed\":{closed}}}"
+        .Any => "{{\"any\":true}}"
+    }
+}
+
+fn arm(a: core.Arm) -> Str {
+    var tests: List[Str] = []
+    for p in a.tests { tests.push(pattern(p)) }
+    var binds: List[Str] = []
+    for b in a.binds {
+        binds.push("{{\"local\":{local(b.name)},\"field\":{number(b.field)}}}")
+    }
+    return "{{\"tests\":{array(take tests)},\"binds\":{array(take binds)},\"body\":{block(a.body)}}}"
+}
+
+fn statement(k: core.StmtKind) -> Str {
+    match k {
+        .Let(l, v) => return "\"let\",\"local\":{local(l)},\"value\":{ref(v)}"
+        .Set(p, v) => return "\"set\",\"place\":{ref(p)},\"value\":{ref(v)}"
+        .SetOp(op, p, v) => return "\"setop\",\"op\":{quote(op)},\"place\":{ref(p)},\"value\":{ref(v)}"
+        .Drop(v) => return "\"drop\",\"value\":{ref(v)}"
+        .If(cond, yes, no) => return "\"if\",\"cond\":{ref(cond)},\"then\":{block(yes)},\"else\":{block(no)}"
+        .IfLet(l, of, yes, no) => {
+            return "\"iflet\",\"local\":{local(l)},\"of\":{ref(of)},\"then\":{block(yes)},\"else\":{block(no)}"
+        }
+        .While(cond, body) => return "\"while\",\"cond\":{ref(cond)},\"body\":{block(body)}"
+        .Block(body) => return "\"block\",\"body\":{block(body)}"
+        .Range(v, l, r, closed, body) => {
+            return "\"range\",\"local\":{local(v)},\"from\":{ref(l)},\"to\":{ref(r)},\"closed\":{closed},\"body\":{block(body)}"
+        }
+        .Each(i, v, over, body) => {
+            return "\"each\",\"index\":{local(i)},\"local\":{local(v)},\"over\":{ref(over)},\"body\":{block(body)}"
+        }
+        .EachMap(k, v, over, body) => {
+            return "\"eachmap\",\"key\":{local(k)},\"val\":{local(v)},\"over\":{ref(over)},\"body\":{block(body)}"
+        }
+        .Switch(on, taking, arms) => {
+            var items: List[Str] = []
+            for a in arms { items.push(arm(a)) }
+            return "\"switch\",\"on\":{ref(on)},\"take\":{taking},\"arms\":{array(take items)}"
+        }
+        .Return(v) => return "\"return\",\"value\":{ref(v)}"
+        .Fail(v) => return "\"fail\",\"value\":{ref(v)}"
+        .Break => return "\"break\""
+        .Continue => return "\"continue\""
+        .Trap(v) => return "\"trap\",\"text\":{ref(v)}"
+        .Assert(cond, source, sides) => {
+            var out = "\"assert\",\"cond\":{ref(cond)},\"text\":{quote(source)}"
+            if let pair = sides { out += ",\"l\":{ref(pair.left)},\"r\":{ref(pair.right)}" }
+            return out
+        }
+        .Together(parts) => {
+            var tasks: List[Str] = []
+            for p in parts {
+                tasks.push("{{\"local\":{local(p.name)},\"call\":{ref(p.call)}}}")
+            }
+            return "\"together\",\"parts\":{array(take tasks)}"
+        }
+    }
+}
+
+fn position(at: core.At) -> Str = "\"file\":{at.file},\"line\":{at.line}"
+
+fn block(body: List[core.Stmt]) -> Str {
+    var out: List[Str] = []
+    for s in body {
+        out.push("{{{position(s.at)},\"k\":{statement(s.kind)}}}")
+    }
+    return array(take out)
+}
+
+fn function(f: core.Fn) -> Str {
+    var out = "{{{position(f.at)},\"name\":{quote(f.name)},\"ret\":{ty(f.ret)},\"err\":{ty(f.err)},\"params\":{f.params}"
+    out += ",\"locals\":["
+    for i, l in f.locals {
+        if i > 0 { out += "," }
+        out += "{{\"name\":{quote(l.name)},\"t\":{ty(l.type)},\"mode\":\"{mode(l.mode)}\",\"taken\":{l.taken}}}"
+    }
+    out += "],\"exprs\":["
+    for i, x in f.exprs {
+        if i > 0 { out += "," }
+        out += "{{{position(x.at)},\"t\":{ty(x.type)},\"e\":{expression(x.kind)}}}"
+    }
+    out += "],\"body\":{block(f.body)}}}"
+    return out
+}
+
+pub fn dump(program: core.Core) -> Str {
+    var files: List[Str] = []
+    for file in program.files { files.push(quote(file)) }
+    var shapes: List[Str] = []
+    for s in program.types.shapes { shapes.push(shape(program.types, s)) }
+    var tests: List[Str] = []
+    for t in program.tests {
+        tests.push("{{\"name\":{quote(t.name)},\"fn\":{t.fn_id}}}")
+    }
+    var externs: List[Str] = []
+    for e in program.externs {
+        externs.push("{{\"name\":{quote(e.name)},\"params\":{type_list(e.params)},\"ret\":{ty(e.ret)}}}")
+    }
+    var out = "{{\"files\":{array(take files)},\"shapes\":{array(take shapes)},\"types\":{type_list(program.order)}"
+    out += ",\"tests\":{array(take tests)},\"externs\":{array(take externs)}"
+    out += ",\"main\":{number(program.main)},\"usesThreads\":{program.uses_threads},\"fns\":["
+    for i, f in program.fns {
+        if i > 0 { out += "," }
+        out += function(f)
+    }
+    out += "]}}"
+    return out
+}
+
+fn run_check(file: Str, testing: Bool) -> Str {
+    let program = check.check(file, testing) else (e) {
+        let at = "{{\"file\":{quote(e.file)},\"line\":{e.at.line},\"col\":{e.at.col},\"len\":{e.at.len}}}"
+        return "{{\"error\":{{\"at\":{at},\"message\":{quote(e.message)},\"fix\":{quote(e.fix)}}}}}"
+    }
+    return dump(program)
+}
+
+fn main() {
+    let paths = args()
+    let testing = paths.contains("--test")
+    if paths.contains("--batch") {
+        while let file = read_line() { print(run_check(file, testing)) }
+    } else {
+        for file in paths {
+            if file != "--test" { print(run_check(file, testing)) }
+        }
+    }
+}

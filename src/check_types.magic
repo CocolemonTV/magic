@@ -1,0 +1,563 @@
+use ast
+use check
+use check_ctx
+use errors
+use types
+
+pub const numbers = ["Int", "I8", "I16", "I32", "U8", "U16", "U32", "U64", "Float", "F32"]
+pub const built_types = ["Int", "I8", "I16", "I32", "U8", "U16", "U32", "U64", "Float", "F32", "Bool", "Str", "List", "Map", "IoError"]
+
+pub fn quote(s: Str) -> Str = "`{s}`"
+pub fn quoted(c: check_ctx.Ctx, t: types.Ty) -> Str = quote(show(c, t))
+
+fn distance(a: Str, b: Str) -> Int {
+    if abs(a.len() - b.len()) > 3 or a.len() > 128 { return 999 }
+    var row: List[Int] = []
+    for j in 0..=b.len() { row.push(j) }
+    for i, x in a {
+        let prev = take row
+        row = [i + 1]
+        for j, y in b {
+            let step = if x == y { 0 } else { 1 }
+            row.push(min(min(row[j], prev[j + 1]) + 1, prev[j] + step))
+        }
+    }
+    return row[b.len()]
+}
+
+pub fn unknown(c: check_ctx.Ctx, at: ast.Pos, kind: Str, name: Str, choices: List[Str]) -> errors.Error {
+    var limit = min(3, (name.len() + 2) / 3)
+    var fix = "Check the spelling or add the missing {kind}."
+    let lower = name.lower()
+    for other in choices {
+        let d = distance(lower, other.lower())
+        if d <= limit {
+            limit = d - 1
+            fix = "Did you mean `{other}`?"
+        }
+    }
+    return check_ctx.oops(c, at, "There's no {kind} called `{name}` here.", fix)
+}
+
+fn caps(name: Str) -> Bool {
+    if name.is_empty() or name[0] < 'A' or name[0] > 'Z' { return false }
+    for b in name {
+        if b != '_' and (b < '0' or b > '9') and (b < 'A' or b > 'Z') { return false }
+    }
+    return true
+}
+
+pub fn spelling(c: check_ctx.Ctx, at: ast.Pos, name: Str, kind: Str) ! errors.Error {
+    if kind == "constant" and caps(name) { return }
+    let cap = kind == "type" or kind == "variant" or kind == "type parameter"
+    if not name.is_empty() {
+        if cap and 'A' <= name[0] and name[0] <= 'Z' { return }
+        if not cap and 'a' <= name[0] and name[0] <= 'z' { return }
+    }
+    let size = if cap { "capital" } else { "small" }
+    fail check_ctx.oops(c, at, "`{name}` doesn't start with a {size} letter.", "Start this {kind} with a {size} letter.")
+}
+
+pub fn distinct(c: check_ctx.Ctx, at: ast.Pos, name: Str, kind: Str, mut seen: Map[Str, Bool]) ! errors.Error {
+    try spelling(c, at, name, kind)
+    if seen.has(name) {
+        fail check_ctx.oops(c, at, "The {kind} `{name}` appears twice.", "Give each one a different name.")
+    }
+    seen[name.copy()] = true
+}
+
+pub fn item(mut c: check_ctx.Ctx, at: ast.Pos, module: Str?, name: Str) -> Int? ! errors.Error {
+    let m = module.copy() else return c.modules[c.mod].items.get(name)
+    if not c.modules[c.mod].uses.has(m) {
+        fail unknown(c, at, "module", m, c.modules[c.mod].uses.keys())
+    }
+    c.modules[c.mod].uses[m.copy()].used = true
+    let id = c.modules[c.mod].uses[m].mod
+    let d = c.modules[id].items.get(name) else {
+        fail unknown(c, at, "item", name, c.modules[id].items.keys())
+    }
+    if not c.decls[d].public {
+        fail check_ctx.oops(c, at, "`{m}.{name}` is private.", "Put `pub` before its definition in {m}.")
+    }
+    return d
+}
+
+pub fn mismatch(c: check_ctx.Ctx, at: ast.Pos, want: types.Ty, got: types.Ty) -> errors.Error {
+    let fix = if numbers.contains(c.types.keys[want.id]) and numbers.contains(c.types.keys[got.id]) {
+        "Convert the number with `{show(c, want)}(...)`."
+    } else {
+        "Use a value of type {quoted(c, want)} here."
+    }
+    return check_ctx.oops(c, at, "This needs {quoted(c, want)}, but it has {quoted(c, got)}.", fix)
+}
+
+fn add(mut ts: types.Types, take key: Str, take shape: types.Shape) -> types.Ty {
+    let id = ts.shapes.len()
+    ts.by_key[key.copy()] = id
+    ts.keys.push(take key)
+    ts.shapes.push(take shape)
+    return types.Ty(id: id)
+}
+
+pub fn init(mut c: check_ctx.Ctx) {
+    c.unit = add(mut c.types, "()", .Unit)
+    c.never = add(mut c.types, "never", .Never)
+    c.bool = add(mut c.types, "Bool", .Bool)
+    c.str = add(mut c.types, "Str", .Str)
+    for name in numbers {
+        let bits = if name.ends_with("8") { 8 } else if name.ends_with("16") { 16 } else if name.ends_with("32") { 32 } else { 64 }
+        let t = add(mut c.types, name.copy(), .Num(name.copy(), not name.starts_with("F"), bits, not name.starts_with("U")))
+        if name == "Int" { c.int = t }
+        if name == "Float" { c.float = t }
+        if name == "U8" { c.u8 = t }
+    }
+}
+
+pub fn num(c: check_ctx.Ctx, name: Str) -> types.Ty = types.Ty(id: c.types.by_key[name])
+
+fn label(c: check_ctx.Ctx, t: types.Ty, display: Bool) -> Str {
+    if display { return show(c, t) }
+    return c.types.keys[t.id].copy()
+}
+
+fn fn_name(c: check_ctx.Ctx, params: List[types.ParamTy], ret: types.Ty, err: types.Ty?, display: Bool) -> Str {
+    var names: List[Str] = []
+    for p in params {
+        let prefix = match p.pass {
+            .Take => "take "
+            .Mut => "mut "
+            .Read => ""
+        }
+        names.push(prefix + label(c, p.type, display))
+    }
+    var s = "fn(" + names.join(", ") + ")"
+    if not display or ret != c.unit { s += " -> " + label(c, ret, display) }
+    if let e = err { s += " ! " + label(c, e, display) }
+    return s
+}
+
+fn opt_name(c: check_ctx.Ctx, of: types.Ty, display: Bool) -> Str {
+    let s = label(c, of, display)
+    match c.types.shapes[of.id] {
+        .Fn(_, _, _) => return "({s})?"
+        _ => return "{s}?"
+    }
+}
+
+pub fn show(c: check_ctx.Ctx, t: types.Ty) -> Str {
+    match c.types.shapes[t.id] {
+        .Struct(i) => return c.types.structs[i].name.copy()
+        .Enum(i) => return c.types.enums[i].name.copy()
+        .List(of) => return "List[{show(c, of)}]"
+        .Map(k, v) => return "Map[{show(c, k)}, {show(c, v)}]"
+        .Opt(of) => return opt_name(c, of, true)
+        .Res(ok, err) => return "{show(c, ok)} ! {show(c, err)}"
+        .Fn(params, ret, err) => return fn_name(c, params, ret, err, true)
+        _ => return c.types.keys[t.id].copy()
+    }
+}
+
+pub fn type_args(c: check_ctx.Ctx, args: List[types.Ty], display: Bool) -> Str {
+    if args.is_empty() { return "" }
+    var names: List[Str] = []
+    for t in args { names.push(label(c, t, display)) }
+    return "[" + names.join(", ") + "]"
+}
+
+fn remember(mut c: check_ctx.Ctx, at: ast.Pos, t: types.Ty, children: List[types.Ty]) -> types.Ty ! errors.Error {
+    var depth = 1
+    for child in children { depth = max(depth, 1 + (c.levels.get(child.id) else 0)) }
+    if depth > 64 or c.types.keys[t.id].len() > 8192 {
+        fail check_ctx.oops(c, at, "This type keeps growing past the limit for nested types.",
+            "Use fewer than 65 levels and keep recursive type arguments the same.")
+    }
+    c.levels[t.id] = depth
+    return t
+}
+
+fn intern(mut c: check_ctx.Ctx, take key: Str, take shape: types.Shape, children: List[types.Ty], at: ast.Pos) -> types.Ty ! errors.Error {
+    if let id = c.types.by_key.get(key) {
+        let t = types.Ty(id: id)
+        if c.types.shapes[id] != shape {
+            fail check_ctx.oops(c, at, "Two different types are written as {quoted(c, t)}.", "Wrap one of them in a named struct.")
+        }
+        return t
+    }
+    let t = add(mut c.types, take key, take shape)
+    return try remember(mut c, at, t, children)
+}
+
+pub fn list_of(mut c: check_ctx.Ctx, of: types.Ty, at: ast.Pos) -> types.Ty ! errors.Error {
+    let key = "List[{c.types.keys[of.id]}]"
+    return try intern(mut c, take key, .List(of), [of], at)
+}
+
+pub fn map_of(mut c: check_ctx.Ctx, from: types.Ty, to: types.Ty, at: ast.Pos) -> types.Ty ! errors.Error {
+    let key = "Map[{c.types.keys[from.id]}, {c.types.keys[to.id]}]"
+    let t = try intern(mut c, take key, .Map(from, to), [from, to], at)
+    if not c.maps.has(t.id) { c.maps[t.id] = check_ctx.Site(mod: c.mod, at: at) }
+    return t
+}
+
+pub fn optional(mut c: check_ctx.Ctx, of: types.Ty, at: ast.Pos) -> types.Ty ! errors.Error {
+    match c.types.shapes[of.id] {
+        .Opt(_) => fail check_ctx.oops(c, at, "{quoted(c, of)} is already optional.", "Use just one question mark, or wrap the value in a struct.")
+        _ => {}
+    }
+    let key = opt_name(c, of, false)
+    return try intern(mut c, take key, .Opt(of), [of], at)
+}
+
+pub fn function_of(mut c: check_ctx.Ctx, params: List[types.ParamTy], ret: types.Ty, err: types.Ty?, at: ast.Pos) -> types.Ty ! errors.Error {
+    let key = fn_name(c, params, ret, err, false)
+    var children = [ret]
+    if let e = err { children.push(e) }
+    for p in params { children.push(p.type) }
+    return try intern(mut c, take key, .Fn(params.copy(), ret, err), children, at)
+}
+
+pub fn result(mut c: check_ctx.Ctx, ret: types.Ty, err: types.Ty?, at: ast.Pos) -> types.Ty ! errors.Error {
+    let e = err else return ret
+    let key = "{c.types.keys[ret.id]} ! {c.types.keys[e.id]}"
+    return try intern(mut c, take key, .Res(ret, e), [ret, e], at)
+}
+
+pub fn io_error(mut c: check_ctx.Ctx) -> types.Ty {
+    if let id = c.types.by_key.get("IoError") { return types.Ty(id: id) }
+    let i = c.types.enums.len()
+    let path = types.FieldTy(name: "path", type: c.str, boxed: false)
+    let why = types.FieldTy(name: "why", type: c.str, boxed: false)
+    c.types.enums.push(types.EnumTy(name: "IoError", variants: [
+        types.VariantTy(name: "NotFound", fields: [path.copy()]),
+        types.VariantTy(name: "Denied", fields: [path.copy()]),
+        types.VariantTy(name: "Other", fields: [take path, take why])
+    ]))
+    return add(mut c.types, "IoError", .Enum(i))
+}
+
+pub enum Bad {
+    Drop
+    Fn
+    Key
+}
+
+fn inspect(c: check_ctx.Ctx, t: types.Ty, bad: Bad, mut seen: Map[Int, Bool]) -> Bool {
+    if seen.has(t.id) { return false }
+    seen[t.id] = true
+    match c.types.shapes[t.id] {
+        .List(of) => return bad == Bad.Key or inspect(c, of, bad, mut seen)
+        .Opt(of) => return bad == Bad.Key or inspect(c, of, bad, mut seen)
+        .Map(k, v) => return bad == Bad.Key or inspect(c, k, bad, mut seen) or inspect(c, v, bad, mut seen)
+        .Struct(i) => {
+            if bad == Bad.Drop and c.types.structs[i].drop != none { return true }
+            for f in c.types.structs[i].fields {
+                if inspect(c, f.type, bad, mut seen) { return true }
+            }
+        }
+        .Enum(i) => {
+            for v in c.types.enums[i].variants {
+                for f in v.fields {
+                    if inspect(c, f.type, bad, mut seen) { return true }
+                }
+            }
+        }
+        .Num(_, int, _, _) => return bad == Bad.Key and not int
+        .Str | .Bool => return false
+        .Fn(_, _, _) => return bad != Bad.Drop
+        _ => return bad == Bad.Key
+    }
+    return false
+}
+
+pub fn contains(c: check_ctx.Ctx, t: types.Ty, bad: Bad) -> Bool {
+    var seen: Map[Int, Bool] = [:]
+    return inspect(c, t, bad, mut seen)
+}
+
+pub fn plain(c: check_ctx.Ctx, t: types.Ty) -> Bool {
+    match c.types.shapes[t.id] {
+        .Str | .List(_) | .Map(_, _) => return false
+        .Opt(of) => return plain(c, of)
+        .Res(ok, err) => return plain(c, ok) and plain(c, err)
+        .Struct(i) => {
+            if c.types.structs[i].drop != none { return false }
+            for f in c.types.structs[i].fields {
+                if f.boxed or not plain(c, f.type) { return false }
+            }
+        }
+        .Enum(i) => {
+            for v in c.types.enums[i].variants {
+                for f in v.fields {
+                    if f.boxed or not plain(c, f.type) { return false }
+                }
+            }
+        }
+        _ => {}
+    }
+    return true
+}
+
+pub fn can_copy(c: check_ctx.Ctx, at: ast.Pos, t: types.Ty) ! errors.Error {
+    if contains(c, t, .Drop) {
+        fail check_ctx.oops(c, at, "{quoted(c, t)} has a drop method or contains a value with one.",
+            "Move the whole value with `take` instead of making a copy.")
+    }
+}
+
+pub fn comparable(c: check_ctx.Ctx, at: ast.Pos, t: types.Ty) ! errors.Error {
+    if contains(c, t, .Fn) {
+        fail check_ctx.oops(c, at, "{quoted(c, t)} contains a function, so it can't be compared.", "Compare the data fields instead.")
+    }
+}
+
+pub fn error_type(c: check_ctx.Ctx, at: ast.Pos, t: types.Ty) -> types.Ty ! errors.Error {
+    match c.types.shapes[t.id] {
+        .Struct(_) | .Enum(_) => return t
+        _ => fail check_ctx.oops(c, at, "{quoted(c, t)} can't be an error type.", "Use a struct or enum after `!`.")
+    }
+}
+
+pub fn resolve(mut c: check_ctx.Ctx, a: ast.Type) -> types.Ty ! errors.Error {
+    match a.kind {
+        .Unit => return c.unit
+        .Opt(of) => {
+            let t = try resolve(mut c, of)
+            return try optional(mut c, t, a.at)
+        }
+        .Fn(params, ret, err) => {
+            var ps: List[types.ParamTy] = []
+            for p in params {
+                ps.push(types.ParamTy(pass: check_ctx.pass(p.mode), type: try resolve(mut c, p.type)))
+            }
+            let r = try resolve_return(mut c, ret)
+            var e: types.Ty? = none
+            if let type = err {
+                let t = try resolve(mut c, type)
+                e = try error_type(c, a.at, t)
+            }
+            return try function_of(mut c, ps, r, e, a.at)
+        }
+        .Name(module, name, args) => {
+            var ts: List[types.Ty] = []
+            for arg in args { ts.push(try resolve(mut c, arg)) }
+            return try named(mut c, a, module, name, ts)
+        }
+    }
+}
+
+pub fn resolve_return(mut c: check_ctx.Ctx, a: ast.Type?) -> types.Ty ! errors.Error {
+    if let type = a { return try resolve(mut c, type) }
+    return c.unit
+}
+
+pub fn type_decl(mut c: check_ctx.Ctx, a: ast.Type) -> Int ! errors.Error {
+    match a.kind {
+        .Name(module, name, _) => {
+            if let d = try item(mut c, a.at, module, name) {
+                match c.decls[d].kind {
+                    .Struct | .Enum => return d
+                    _ => {}
+                }
+            }
+            var choices = built_types.copy()
+            for k, _ in c.sub { choices.push(k.copy()) }
+            for k, _ in c.modules[c.mod].items { choices.push(k.copy()) }
+            fail unknown(c, a.at, "type", name, choices)
+        }
+        _ => trap("expected a type name")
+    }
+}
+
+pub fn arity(c: check_ctx.Ctx, at: ast.Pos, name: Str, n: Int, got: Int, kind: Str) ! errors.Error {
+    if n == got { return }
+    let words = if n == 1 { kind.copy() } else { kind + "s" }
+    fail check_ctx.oops(c, at, "`{name}` needs {n} {words}, but has {got}.", "Give it {n} {words}.")
+}
+
+fn named(mut c: check_ctx.Ctx, a: ast.Type, module: Str?, name: Str, args: List[types.Ty]) -> types.Ty ! errors.Error {
+    if module == none and (built_types.contains(name) or c.sub.has(name)) {
+        let n = if name == "Map" { 2 } else if name == "List" { 1 } else { 0 }
+        try arity(c, a.at, name, n, args.len(), "type argument")
+        if let t = c.sub.get(name) { return t }
+        if name == "List" { return try list_of(mut c, args[0], a.at) }
+        if name == "Map" { return try map_of(mut c, args[0], args[1], a.at) }
+        if name == "IoError" { return io_error(mut c) }
+        return num(c, name)
+    }
+    let d = try type_decl(mut c, a)
+    return try instance(mut c, d, args, a.at)
+}
+
+fn fields(mut c: check_ctx.Ctx, fs: List[ast.Field]) -> List[types.FieldTy] ! errors.Error {
+    var out: List[types.FieldTy] = []
+    for f in fs {
+        let t = try resolve(mut c, f.type)
+        out.push(types.FieldTy(name: f.name.copy(), type: t, boxed: false))
+    }
+    return out
+}
+
+pub fn instance(mut c: check_ctx.Ctx, d: Int, args: List[types.Ty], at: ast.Pos) -> types.Ty ! errors.Error {
+    let mod = c.decls[d].mod
+    let base = c.decls[d].name.copy()
+    try arity(c, at, base, c.decls[d].generics.len(), args.len(), "type argument")
+    let key = "#1.{mod}.{base}{type_args(c, args, false)}"
+    if let id = c.types.by_key.get(key) { return types.Ty(id: id) }
+    let site = check_ctx.Site(mod: c.mod, at: at)
+    if c.type_depth == 0 { c.type_site = site }
+    if c.type_depth >= 64 or key.len() > 8192 {
+        let first = c.type_site else site
+        fail errors.oops(c.files[first.mod], first.at, "The definition of `{base}` keeps growing.",
+            "Use the same type arguments in recursive fields.")
+    }
+    let name = c.modules[mod].prefix + base + type_args(c, args, true)
+    let record = c.decls[d].kind == check_ctx.Kind.Struct
+    let made = if record { c.types.structs.len() } else { c.types.enums.len() }
+    let shape = if record {
+        c.types.structs.push(types.StructTy(name: take name))
+        types.Shape.Struct(made)
+    } else {
+        c.types.enums.push(types.EnumTy(name: take name))
+        types.Shape.Enum(made)
+    }
+    let t = add(mut c.types, take key, take shape)
+    let saved = c.sub.copy()
+    c.mod = mod
+    c.sub.clear()
+    for i, arg in args { c.sub[c.decls[d].generics[i].copy()] = arg }
+    c.info[t.id] = check_ctx.Instance(d: d, args: args.copy(), sub: c.sub.copy())
+    _ = try remember(mut c, at, t, args)
+    c.type_depth += 1
+    if record {
+        let fs = c.decls[d].fields.copy()
+        c.types.structs[made].fields = try fields(mut c, fs)
+    } else {
+        let variants = c.decls[d].variants.copy()
+        for v in variants {
+            let fs = try fields(mut c, v.fields)
+            c.types.enums[made].variants.push(types.VariantTy(name: v.name.copy(), fields: take fs))
+        }
+    }
+    c.mod = site.mod
+    c.sub = take saved
+    c.pending.push(check_ctx.Pending(t: t, site: site))
+    c.type_depth -= 1
+    if c.type_depth == 0 {
+        _ = try layout(mut c)
+        while not c.pending.is_empty() {
+            let next = c.pending.remove(0)
+            try check.methods(mut c, next.t, next.site)
+        }
+    }
+    return t
+}
+
+// Edges remember where a box can break a cycle. Lists and maps already store their children elsewhere.
+struct Edge {
+    made: Int
+    variant: Int
+    field: Int
+    box: Bool
+}
+
+struct Walk {
+    done: List[Bool]
+    stack: List[Int]
+    path: List[Edge] = []
+    order: List[types.Ty] = []
+    changed: Bool = false
+}
+
+fn cut(mut c: check_ctx.Ctx, mut w: Walk, t: types.Ty) ! errors.Error {
+    var n = w.path.len()
+    while n > w.stack[t.id] {
+        n -= 1
+        let e = w.path[n]
+        if not e.box { continue }
+        if e.variant < 0 {
+            c.types.structs[e.made].fields[e.field].boxed = true
+        } else {
+            c.types.enums[e.made].variants[e.variant].fields[e.field].boxed = true
+        }
+        w.changed = true
+        return
+    }
+    let d = c.info[t.id].d
+    fail errors.oops(c.files[c.decls[d].mod], c.decls[d].at, "{quoted(c, t)} directly contains itself.",
+        "Put a recursive field inside an optional, a List or a Map.")
+}
+
+fn visit_fields(mut c: check_ctx.Ctx, mut w: Walk, made: Int, variant: Int, n: Int) ! errors.Error {
+    for i in 0..n {
+        var t = c.unit
+        if variant < 0 {
+            if c.types.structs[made].fields[i].boxed { continue }
+            t = c.types.structs[made].fields[i].type
+        } else {
+            if c.types.enums[made].variants[variant].fields[i].boxed { continue }
+            t = c.types.enums[made].variants[variant].fields[i].type
+        }
+        let box = match c.types.shapes[t.id] {
+            .Opt(_) => true
+            _ => variant >= 0
+        }
+        w.path.push(Edge(made: made, variant: variant, field: i, box: box))
+        try visit(mut c, mut w, t)
+        _ = w.path.pop()
+    }
+}
+
+fn visit(mut c: check_ctx.Ctx, mut w: Walk, t: types.Ty) ! errors.Error {
+    if w.done[t.id] { return }
+    if w.stack[t.id] >= 0 {
+        try cut(mut c, mut w, t)
+        return
+    }
+    w.stack[t.id] = w.path.len()
+    let shape = c.types.shapes[t.id].copy()
+    match shape {
+        .Opt(of) => try visit(mut c, mut w, of)
+        .Struct(i) => {
+            let n = c.types.structs[i].fields.len()
+            try visit_fields(mut c, mut w, i, -1, n)
+        }
+        .Enum(i) => {
+            let count = c.types.enums[i].variants.len()
+            for j in 0..count {
+                let n = c.types.enums[i].variants[j].fields.len()
+                try visit_fields(mut c, mut w, i, j, n)
+            }
+        }
+        .List(_) | .Map(_, _) => {}
+        _ => {
+            w.done[t.id] = true
+            return
+        }
+    }
+    w.stack[t.id] = -1
+    w.done[t.id] = true
+    w.order.push(t)
+}
+
+pub fn layout(mut c: check_ctx.Ctx) -> List[types.Ty] ! errors.Error {
+    let n = c.types.shapes.len()
+    while true {
+        var w = Walk(done: List.filled(n, false), stack: List.filled(n, -1))
+        for i in 0..n { try visit(mut c, mut w, types.Ty(id: i)) }
+        if not w.changed { return take w.order }
+    }
+}
+
+pub fn check_maps(c: check_ctx.Ctx) ! errors.Error {
+    for id, site in c.maps {
+        match c.types.shapes[id] {
+            .Map(k, _) => {
+                if contains(c, k, .Key) {
+                    fail errors.oops(c.files[site.mod], site.at, "{quoted(c, k)} can't be a map key.",
+                        "Use integers, Bool, Str, or a struct or enum made of those.")
+                }
+            }
+            _ => trap("expected a map")
+        }
+    }
+}

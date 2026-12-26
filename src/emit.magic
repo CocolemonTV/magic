@@ -1,0 +1,568 @@
+use core
+use types
+use emit_ctx
+use emit_types
+use emit_expr
+use emit_stmt
+use runtime
+
+struct Definitions {
+    seen: Map[Int, Bool] = [:]
+    defs: List[Str] = []
+    entries: List[Str] = []
+}
+
+fn fields(mut o: emit_ctx.Out, mut d: Definitions, fs: List[types.FieldTy]) -> Str {
+    if fs.is_empty() {
+        return "char empty;"
+    }
+    var parts: List[Str] = []
+    for i, f in fs {
+        // A pointer needs only a forward declaration.
+        let type = if f.boxed {
+            emit_ctx.ct(mut o, f.type) + " *"
+        } else {
+            by_value(mut o, mut d, f.type) + " "
+        }
+        parts.push("{type}{emit_ctx.field_name(f, i)};")
+    }
+    return parts.join(" ")
+}
+
+fn by_value(mut o: emit_ctx.Out, mut d: Definitions, t: types.Ty) -> Str {
+    let c = emit_ctx.ct(mut o, t)
+    if not c.starts_with("T") or d.seen.has(t.id) or emit_ctx.scalar(o, t) {
+        return c
+    }
+    d.seen[t.id] = true
+    let body = match o.core.types.shapes[t.id].copy() {
+        .Struct(i) => {
+            let fs = o.core.types.structs[i].fields.copy()
+            fields(mut o, mut d, fs)
+        }
+        .Enum(i) => {
+            var variants: List[Str] = []
+            let vs = o.core.types.enums[i].variants.copy()
+            for j, v in vs {
+                let fs = fields(mut o, mut d, v.fields)
+                variants.push("struct {{ {fs} }} v{j};")
+            }
+            if variants.is_empty() {
+                variants.push("char empty;")
+            }
+            "int tag; union {{ {variants.join(" ")} }} data;"
+        }
+        .List(of) => "{emit_ctx.ct(mut o, of)} *ptr; int64_t len, cap;"
+        .Map(k, v) => {
+            let key = emit_ctx.ct(mut o, k)
+            let val = emit_ctx.ct(mut o, v)
+            d.entries.push("struct E{c} {{ {key} key; {val} val; uint64_t hash; }};")
+            "struct E{c} *ptr; int64_t len, cap, *table;"
+        }
+        .Opt(of) => "bool some; {by_value(mut o, mut d, of)} value;"
+        .Res(ok, err) => {
+            let a = by_value(mut o, mut d, ok)
+            let b = by_value(mut o, mut d, err)
+            "bool failed; union {{ {a} value; {b} error; }};"
+        }
+        _ => trap("unknown type")
+    }
+    d.defs.push("struct {c} {{ {body} }};")
+    return c
+}
+
+fn lines(mut s: Str, parts: List[Str]) {
+    for p in parts {
+        s += p
+        s += "\n"
+    }
+}
+
+fn type_definitions(mut o: emit_ctx.Out, mut s: Str) {
+    var d = Definitions()
+    var i = 0
+    while i < o.declarations.len() {
+        let t = o.declarations[i]
+        _ = by_value(mut o, mut d, t)
+        i += 1
+    }
+    lines(mut s, o.forwards)
+    lines(mut s, o.pointers)
+    lines(mut s, d.defs)
+    lines(mut s, d.entries)
+    for c, _ in o.empty_options {
+        s += "static const {c} none_{c} = {{0}};\n"
+    }
+}
+
+fn indirect_take(o: emit_ctx.Out, p: core.Local) -> Bool = p.mode == core.Mode.Own and not emit_ctx.small(
+    o,
+    p.type
+)
+
+fn function(mut o: emit_ctx.Out, i: Int) {
+    o.current = i
+    o.locals.clear()
+    let count = o.core.fns[i].params
+    let ret = o.core.fns[i].ret
+    let err = o.core.fns[i].err
+    var args: List[Str] = []
+    for j in 0..count {
+        let p = o.core.fns[i].locals[j].copy()
+        let prefix = if indirect_take(o, p) {
+            "arg_"
+        } else {
+            ""
+        }
+        let key = prefix + emit_ctx.name(mut o, core.Var(id: j))
+        args.push(emit_ctx.param(mut o, p.type, p.mode == core.Mode.Mut, key))
+    }
+    if args.is_empty() {
+        args.push("void")
+    }
+    let r = emit_ctx.result(mut o, ret, err)
+    let c = emit_ctx.ct(mut o, r)
+    let signature = "static {c} {o.functions[i]}({args.join(", ")})"
+    emit_ctx.define(mut o, signature)
+    for j in 0..count {
+        let v = core.Var(id: j)
+        if indirect_take(o, o.core.fns[i].locals[j]) {
+            let t = o.core.fns[i].locals[j].type
+            let type = emit_ctx.ct(mut o, t)
+            let key = emit_ctx.name(mut o, v)
+            emit_ctx.line(mut o, "{type} {key} = *arg_{key};")
+        }
+        emit_ctx.own(mut o, v, true)
+    }
+    let body = o.core.fns[i].body.copy()
+    emit_stmt.statements(mut o, body)
+    emit_ctx.end(mut o, 0)
+    if ret == emit_ctx.ty(o, "()") {
+        emit_ctx.line(mut o, "return ({c}){{0}};")
+    } else {
+        let loc = emit_ctx.at(o, o.core.fns[i].at)
+        emit_ctx.line(mut o, "M_TRAP(\"missing return\", {loc});")
+    }
+    emit_ctx.done(mut o)
+}
+
+fn run_function(mut o: emit_ctx.Out, id: Int) {
+    let ret = o.core.fns[id].ret
+    let err = o.core.fns[id].err
+    let type = emit_ctx.result(mut o, ret, err)
+    let c = emit_ctx.ct(mut o, type)
+    let call = "{o.functions[id]}()"
+    let r = emit_ctx.declare(mut o, c, call)
+    if let e = err {
+        emit_ctx.open(mut o, "if ({r}.failed)")
+        emit_ctx.line(mut o, "fflush(stdout); fputs(\"failed: \", stderr);")
+        let loc = emit_ctx.at(o, o.core.fns[id].at)
+        emit_types.output(mut o, e, "{r}.error", loc, "stderr", true)
+        emit_types.drop(mut o, e, "{r}.error")
+        emit_ctx.line(mut o, "return m_finish(1);")
+        emit_ctx.close(mut o)
+        emit_types.drop(mut o, ret, "{r}.value")
+    } else {
+        emit_types.drop(mut o, ret, r)
+    }
+}
+
+fn entry(mut o: emit_ctx.Out, testing: Bool) {
+    emit_ctx.define(mut o, "int main(int argc, char **argv)")
+    emit_ctx.line(mut o, "m_start(argc, argv);")
+    if testing {
+        for i in 0..o.core.tests.len() {
+            let id = o.core.tests[i].fn_id
+            run_function(mut o, id)
+        }
+    } else {
+        let main_id = o.core.main
+        if let id = main_id {
+            run_function(mut o, id)
+        }
+    }
+    emit_ctx.line(mut o, "return m_finish(0);")
+    emit_ctx.done(mut o)
+}
+
+pub fn emit(take program: core.Core, testing: Bool, leaks: Bool) -> Str {
+    var o = emit_ctx.Out(core: take program)
+    emit_ctx.prepare(mut o)
+    for i in 0..o.core.order.len() {
+        let t = o.core.order[i]
+        _ = emit_ctx.ct(mut o, t)
+    }
+    for i in 0..o.core.fns.len() {
+        function(mut o, i)
+    }
+    entry(mut o, testing)
+    var i = 0
+    while i < o.pending.len() {
+        let h = o.pending[i].copy()
+        emit_types.generate(mut o, h)
+        i += 1
+    }
+    var s = ""
+    if leaks {
+        s += "#define MAGIC_LEAKS 1\n"
+    }
+    s += runtime.header()
+    s += "\n"
+    type_definitions(mut o, mut s)
+    lines(mut s, o.contexts)
+    for _, decl in o.externs {
+        s += "{decl}\n"
+    }
+    lines(mut s, o.prototypes)
+    s += "\n"
+    lines(mut s, o.bodies)
+    return s
+}
+
+// Names declared inside a worker belong to that worker, even if an argument
+// contains a whole block. Visit declarations before collecting references.
+fn declared_args(f: core.Fn, args: List[core.Arg], mut vars: List[core.Var]) {
+    for arg in args {
+        declared(f, arg.value, mut vars)
+    }
+}
+
+fn declared(f: core.Fn, e: core.Expr, mut vars: List[core.Var]) {
+    if e.id < 0 {
+        return
+    }
+    match f.exprs[e.id].kind {
+        .Call(_, args) => declared_args(f, args, mut vars)
+        .CallPtr(of, args) => {
+            declared(f, of, mut vars)
+            declared_args(f, args, mut vars)
+        }
+        .Built(_, args, _) => declared_args(f, args, mut vars)
+        .Extern(_, args) => declared_args(f, args, mut vars)
+        .Field(of, _) => declared(f, of, mut vars)
+        .Index(of, i) => {
+            declared(f, of, mut vars)
+            declared(f, i, mut vars)
+        }
+        .Slice(of, a, b) => {
+            declared(f, of, mut vars)
+            declared(f, a, mut vars)
+            declared(f, b, mut vars)
+        }
+        .View(of) => declared(f, of, mut vars)
+        .Copy(of) => declared(f, of, mut vars)
+        .Move(of) => declared(f, of, mut vars)
+        .Conv(of, _) => declared(f, of, mut vars)
+        .Some(of) => declared(f, of, mut vars)
+        .Try(of) => declared(f, of, mut vars)
+        .Un(_, of) => declared(f, of, mut vars)
+        .Bin(_, a, b) => {
+            declared(f, a, mut vars)
+            declared(f, b, mut vars)
+        }
+        .And(a, b) => {
+            declared(f, a, mut vars)
+            declared(f, b, mut vars)
+        }
+        .Or(a, b) => {
+            declared(f, a, mut vars)
+            declared(f, b, mut vars)
+        }
+        .List(items) => {
+            for item in items {
+                declared(f, item, mut vars)
+            }
+        }
+        .Make(items) => {
+            for item in items {
+                declared(f, item, mut vars)
+            }
+        }
+        .Variant(_, items) => {
+            for item in items {
+                declared(f, item, mut vars)
+            }
+        }
+        .MapLit(items) => {
+            for item in items {
+                declared(f, item.key, mut vars)
+                declared(f, item.value, mut vars)
+            }
+        }
+        .Do(body, v) => {
+            vars.push(v)
+            declared_body(f, body, mut vars)
+        }
+        .Else(of, err, body, value) => {
+            declared(f, of, mut vars)
+            if let v = err {
+                vars.push(v)
+            }
+            declared_body(f, body, mut vars)
+            if let x = value {
+                declared(f, x, mut vars)
+            }
+        }
+        .Text(parts) => {
+            for p in parts {
+                match p {
+                    .Value(x) => declared(f, x, mut vars)
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn declared_body(f: core.Fn, body: List[core.Stmt], mut vars: List[core.Var]) {
+    for s in body {
+        match s.kind {
+            .Let(v, value) => {
+                vars.push(v)
+                declared(f, value, mut vars)
+            }
+            .Set(p, value) => {
+                declared(f, p, mut vars)
+                declared(f, value, mut vars)
+            }
+            .SetOp(_, p, value) => {
+                declared(f, p, mut vars)
+                declared(f, value, mut vars)
+            }
+            .Drop(value) => declared(f, value, mut vars)
+            .If(cond, yes, no) => {
+                declared(f, cond, mut vars)
+                declared_body(f, yes, mut vars)
+                declared_body(f, no, mut vars)
+            }
+            .IfLet(v, of, yes, no) => {
+                vars.push(v)
+                declared(f, of, mut vars)
+                declared_body(f, yes, mut vars)
+                declared_body(f, no, mut vars)
+            }
+            .While(cond, stmts) => {
+                declared(f, cond, mut vars)
+                declared_body(f, stmts, mut vars)
+            }
+            .Block(stmts) => declared_body(f, stmts, mut vars)
+            .Range(v, a, b, _, stmts) => {
+                vars.push(v)
+                declared(f, a, mut vars)
+                declared(f, b, mut vars)
+                declared_body(f, stmts, mut vars)
+            }
+            .Each(index, v, over, stmts) => {
+                vars.push(v)
+                if let i = index {
+                    vars.push(i)
+                }
+                declared(f, over, mut vars)
+                declared_body(f, stmts, mut vars)
+            }
+            .EachMap(k, val, over, stmts) => {
+                vars.push(k)
+                if let v = val {
+                    vars.push(v)
+                }
+                declared(f, over, mut vars)
+                declared_body(f, stmts, mut vars)
+            }
+            .Switch(on, _, arms) => {
+                declared(f, on, mut vars)
+                for arm in arms {
+                    for b in arm.binds {
+                        vars.push(b.name)
+                    }
+                    declared_body(f, arm.body, mut vars)
+                }
+            }
+            .Return(value) => {
+                if let x = value {
+                    declared(f, x, mut vars)
+                }
+            }
+            .Fail(v) => declared(f, v, mut vars)
+            .Trap(v) => declared(f, v, mut vars)
+            .Assert(cond, _, _) => declared(f, cond, mut vars)
+            .Together(parts) => {
+                for p in parts {
+                    if let v = p.name {
+                        vars.push(v)
+                    }
+                    declared(f, p.call, mut vars)
+                }
+            }
+            .Break | .Continue => {}
+        }
+    }
+}
+
+// A worker writes a separate C function while the caller is still open.
+enum Frame {
+    Saved(
+        lines: List[Str],
+        indent: Int,
+        owners: List[emit_ctx.Owner],
+        loops: List[Int],
+        capturing: Bool,
+        refs: Map[Str, core.Var],
+        inner: Map[Str, Bool]
+    )
+}
+
+fn enter_worker(mut o: emit_ctx.Out) -> Frame {
+    let saved = Frame.Saved(
+        o.lines.copy(),
+        o.indent,
+        o.owners.copy(),
+        o.loops.copy(),
+        o.capturing,
+        o.refs.copy(),
+        o.inner.copy()
+    )
+    o.lines.clear()
+    o.indent = 0
+    o.owners.clear()
+    o.loops.clear()
+    o.capturing = true
+    o.refs.clear()
+    o.inner.clear()
+    return saved
+}
+
+fn leave_worker(mut o: emit_ctx.Out, take outer: Frame) {
+    match take outer {
+        .Saved(lines, indent, owners, loops, capturing, refs, inner) => {
+            o.lines = take lines
+            o.indent = indent
+            o.owners = take owners
+            o.loops = take loops
+            o.capturing = capturing
+            o.refs = take refs
+            o.inner = take inner
+        }
+    }
+}
+
+fn worker(mut o: emit_ctx.Out, part: core.Task) -> Str {
+    let id = emit_ctx.tmp(mut o)
+    let type = "Work_{id}"
+    var vars: List[core.Var] = []
+    declared(o.core.fns[o.current], part.call, mut vars)
+    let outer = enter_worker(mut o)
+    for v in vars {
+        let key = emit_ctx.name(mut o, v)
+        o.inner[take key] = true
+    }
+    emit_ctx.define(mut o, "static void *work_{id}(void *arg)")
+    emit_ctx.line(mut o, "{type} *ctx = arg;")
+    emit_ctx.line(mut o, "m_stack_init(false);")
+    let value = emit_expr.expr(mut o, part.call, .Value)
+    if part.name != none {
+        let x = emit_ctx.give(mut o, value)
+        emit_ctx.line(mut o, "ctx->result = {x};")
+    }
+    emit_ctx.end(mut o, 0)
+    emit_ctx.line(mut o, "return NULL;")
+    emit_ctx.done(mut o)
+    let refs = o.refs.copy()
+    leave_worker(mut o, take outer)
+    var members = ["{emit_ctx.ct(mut o, value.t)} result;"]
+    var init: List[Str] = []
+    for key, l in refs {
+        let p = o.core.fns[o.current].locals[l.id].copy()
+        let prefix = if p.mode == core.Mode.Read or p.mode == core.Mode.View {
+            "const "
+        } else {
+            ""
+        }
+        members.push("{prefix}{emit_ctx.ct(mut o, p.type)} *{key};")
+        init.push(".{key} = &{emit_ctx.local_value(mut o, l)}")
+        if let owner = emit_ctx.local_owner(mut o, l) {
+            if not owner.flag.is_empty() {
+                members.push("bool *live_{key};")
+                init.push(".live_{key} = &{owner.flag}")
+            }
+        }
+    }
+    o.contexts.push("typedef struct {{ {members.join(" ")} }} {type};")
+    if init.is_empty() {
+        init.push("0")
+    }
+    emit_ctx.line(mut o, "{type} {id} = {{{init.join(", ")}}};")
+    return id
+}
+
+pub fn together_stmt(mut o: emit_ctx.Out, pos: core.At, parts: List[core.Task]) {
+    let loc = emit_ctx.at(o, pos)
+    var ids: List[Str] = []
+    for i, p in parts {
+        if i + 1 == parts.len() {
+            let v = emit_expr.expr(mut o, p.call, .Value)
+            if let l = p.name {
+                let c = emit_ctx.ct(mut o, v.t)
+                let key = emit_ctx.name(mut o, l)
+                let x = emit_ctx.give(mut o, v)
+                emit_ctx.line(mut o, "{c} {key} = {x};")
+            }
+            break
+        }
+        let id = worker(mut o, p)
+        emit_ctx.line(mut o, "pthread_t thread_{id};")
+        emit_ctx.line(
+            mut o,
+            "if (pthread_create(&thread_{id}, NULL, work_{id}, &{id})) M_TRAP(\"cannot start thread\", {loc});"
+        )
+        ids.push(take id)
+    }
+    for i, id in ids {
+        emit_ctx.line(
+            mut o,
+            "if (pthread_join(thread_{id}, NULL)) M_TRAP(\"cannot join thread\", {loc});"
+        )
+        if let l = parts[i].name {
+            let t = o.core.fns[o.current].locals[l.id].type
+            let c = emit_ctx.ct(mut o, t)
+            let key = emit_ctx.name(mut o, l)
+            emit_ctx.line(mut o, "{c} {key} = {id}.result;")
+        }
+    }
+}
+
+test "the test entry calls the selected functions in order" {
+    let unit = types.Ty(id: 0)
+    let ts = types.Types(shapes: [.Unit], keys: ["()"], by_key: ["()": 0])
+    let at = core.At(file: 0, line: 1)
+    var fns: List[core.Fn] = []
+    for name in ["main", "one", "two"] {
+        fns.push(
+            core.Fn(
+                at: at,
+                name: name.copy(),
+                locals: [],
+                params: 0,
+                ret: unit,
+                err: none,
+                exprs: [],
+                body: []
+            )
+        )
+    }
+    let tests = [core.Test(name: "two", fn_id: 2), core.Test(name: "one", fn_id: 1)]
+    let p = core.Core(
+        types: take ts,
+        order: [],
+        fns: take fns,
+        externs: [],
+        tests: take tests,
+        main: 0,
+        uses_threads: false,
+        files: ["sample.magic"]
+    )
+    let s = emit(take p, true, true)
+    assert s.starts_with("#define MAGIC_LEAKS 1\n")
+    assert s.contains("tmp1 = F2_two();\n    uint8_t tmp2 = F1_one();")
+    assert not s.contains("= F0_main();")
+}

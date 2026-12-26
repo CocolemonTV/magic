@@ -1,0 +1,768 @@
+use types
+use emit_ctx
+
+// Helpers can request one another, including themselves. Queue each name once.
+fn helper(mut o: emit_ctx.Out, kind: emit_ctx.Kind, prefix: Str, t: types.Ty, cmp: types.Ty?) -> Str {
+    let id = prefix + emit_ctx.ct(mut o, t)
+    if not o.seen.has(id) {
+        o.seen[id.copy()] = true
+        o.pending.push(emit_ctx.Helper(kind: kind, id: id.copy(), t: t, cmp: cmp))
+    }
+    return id
+}
+
+fn each(mut o: emit_ctx.Out, x: Str) {
+    emit_ctx.open(mut o, "for (int64_t i = 0; i < ({x}).len; ++i)")
+}
+
+fn contains(ts: types.Types, t: types.Ty, target: types.Ty, mut seen: Map[Int, Bool]) -> Bool {
+    if t == target {
+        return true
+    }
+    if seen.has(t.id) {
+        return false
+    }
+    seen[t.id] = true
+    match ts.shapes[t.id] {
+        .Struct(i) => {
+            for f in ts.structs[i].fields {
+                if contains(ts, f.type, target, mut seen) {
+                    return true
+                }
+            }
+        }
+        .Enum(i) => {
+            for v in ts.enums[i].variants {
+                for f in v.fields {
+                    if contains(ts, f.type, target, mut seen) {
+                        return true
+                    }
+                }
+            }
+        }
+        .Opt(of) => return contains(ts, of, target, mut seen)
+        .List(of) => return contains(ts, of, target, mut seen)
+        .Map(k, v) => return contains(ts, k, target, mut seen) or contains(ts, v, target, mut seen)
+        _ => {}
+    }
+    return false
+}
+
+fn recursive(o: emit_ctx.Out, t: types.Ty, target: types.Ty) -> Bool {
+    var seen: Map[Int, Bool] = [:]
+    return contains(o.core.types, t, target, mut seen)
+}
+
+pub fn drop(mut o: emit_ctx.Out, t: types.Ty, x: Str) {
+    clear(mut o, t, x, "")
+}
+
+fn clear(mut o: emit_ctx.Out, t: types.Ty, x: Str, stack: Str) {
+    if emit_ctx.plain(o, t) {
+        return
+    }
+    if t == emit_ctx.ty(o, "Str") {
+        emit_ctx.line(mut o, "m_str_free(&{x});")
+        return
+    }
+    let id = helper(mut o, .Clear, "clear_", t, none)
+    if not stack.is_empty() {
+        emit_ctx.line(mut o, "{id}(&{x}, {stack});")
+        return
+    }
+    let s = emit_ctx.declare(mut o, "MStack", "{{0}}")
+    emit_ctx.line(mut o, "{id}(&{x}, &{s});")
+    emit_ctx.line(mut o, "m_drain(&{s});")
+}
+
+fn defer(mut o: emit_ctx.Out, t: types.Ty, ptr: Str, free: Bool) {
+    let id = if free {
+        helper(mut o, .Box, "box_", t, none)
+    } else {
+        helper(mut o, .Item, "item_", t, none)
+    }
+    emit_ctx.line(mut o, "m_defer(stack, {id}, {ptr});")
+}
+
+fn destroy_item(mut o: emit_ctx.Out, t: types.Ty, place: Str, recurse: Bool) {
+    if not emit_ctx.plain(o, t) and recurse {
+        defer(mut o, t, "&{place}", false)
+    } else {
+        clear(mut o, t, place, "stack")
+    }
+}
+
+fn destroy(mut o: emit_ctx.Out, t: types.Ty) {
+    match o.core.types.shapes[t.id].copy() {
+        .Opt(of) => {
+            emit_ctx.open(mut o, "if (x->some)")
+            clear(mut o, of, "x->value", "stack")
+            emit_ctx.close(mut o)
+        }
+        .Res(ok, err) => {
+            emit_ctx.open(mut o, "if (x->failed)")
+            clear(mut o, err, "x->error", "stack")
+            emit_ctx.close(mut o)
+            emit_ctx.open(mut o, "else")
+            clear(mut o, ok, "x->value", "stack")
+            emit_ctx.close(mut o)
+        }
+        .List(of) => {
+            let rec = recursive(o, of, t)
+            if rec {
+                emit_ctx.line(mut o, "m_defer(stack, m_release, x->ptr);")
+            }
+            if not emit_ctx.plain(o, of) {
+                each(mut o, "*x")
+                destroy_item(mut o, of, "x->ptr[i]", rec)
+                emit_ctx.close(mut o)
+            }
+            if not rec {
+                emit_ctx.line(mut o, "m_free(x->ptr);")
+            }
+        }
+        .Map(k, v) => {
+            let a = recursive(o, k, t)
+            let b = recursive(o, v, t)
+            if a or b {
+                emit_ctx.line(mut o, "m_defer(stack, m_release, x->ptr);")
+            }
+            if not emit_ctx.plain(o, k) or not emit_ctx.plain(o, v) {
+                each(mut o, "*x")
+                destroy_item(mut o, k, "x->ptr[i].key", a)
+                destroy_item(mut o, v, "x->ptr[i].val", b)
+                emit_ctx.close(mut o)
+            }
+            if not a and not b {
+                emit_ctx.line(mut o, "m_free(x->ptr);")
+            }
+            emit_ctx.line(mut o, "m_free(x->table);")
+        }
+        .Struct(i) => {
+            let method = o.core.types.structs[i].drop
+            if let id = method {
+                let f = o.functions[id].copy()
+                emit_ctx.line(mut o, "{f}(x);")
+            }
+            variants(mut o, t, .Clear)
+        }
+        _ => variants(mut o, t, .Clear)
+    }
+}
+
+fn box(mut o: emit_ctx.Out, p: Str, v: Str, loc: Str) {
+    emit_ctx.line(mut o, "{p} = m_alloc(NULL, 1, sizeof *{p}, {loc});")
+    emit_ctx.line(mut o, "*{p} = {v};")
+}
+
+pub fn store_field(mut o: emit_ctx.Out, obj: Str, f: types.FieldTy, i: Int, value: Str, loc: Str) {
+    let p = emit_ctx.field(obj, f, i)
+    if not f.boxed {
+        emit_ctx.line(mut o, "{p} = {value};")
+    } else if not emit_ctx.optional_box(o, f) {
+        box(mut o, p, value, loc)
+    } else {
+        let c = emit_ctx.ct(mut o, f.type)
+        let v = emit_ctx.declare(mut o, c, value)
+        emit_ctx.open(mut o, "if ({v}.some)")
+        box(mut o, p, v, loc)
+        emit_ctx.close(mut o)
+        emit_ctx.line(mut o, "else {p} = NULL;")
+    }
+}
+
+pub fn take_field(mut o: emit_ctx.Out, obj: Str, f: types.FieldTy, i: Int, keep: Bool) {
+    let p = emit_ctx.field(obj, f, i)
+    if not keep {
+        if emit_ctx.optional_box(o, f) {
+            emit_ctx.open(mut o, "if ({p})")
+            drop(mut o, f.type, "*{p}")
+            emit_ctx.close(mut o)
+        } else {
+            let x = emit_ctx.access(mut o, obj, f, i)
+            drop(mut o, f.type, x)
+        }
+    }
+    if f.boxed {
+        emit_ctx.line(mut o, "m_free({p});")
+    }
+}
+
+pub fn copy(mut o: emit_ctx.Out, t: types.Ty, x: Str, loc: Str) -> Str {
+    if emit_ctx.plain(o, t) {
+        return x.copy()
+    }
+    if t == emit_ctx.ty(o, "Str") {
+        return "m_copy({x}, {loc})"
+    }
+    let id = helper(mut o, .Copy, "copy_", t, none)
+    return "{id}(&{x}, {loc})"
+}
+
+fn copy_body(mut o: emit_ctx.Out, t: types.Ty, c: Str) {
+    emit_ctx.line(mut o, "{c} r = {{0}};")
+    match o.core.types.shapes[t.id].copy() {
+        .Opt(of) => {
+            emit_ctx.open(mut o, "if (x->some)")
+            let v = copy(mut o, of, "x->value", "at")
+            emit_ctx.line(mut o, "r.some = true; r.value = {v};")
+            emit_ctx.close(mut o)
+        }
+        .List(of) => {
+            reserve_list(mut o, t, "r", "x->len", "at")
+            each(mut o, "*x")
+            let v = copy(mut o, of, "x->ptr[i]", "at")
+            emit_ctx.line(mut o, "r.ptr[r.len++] = {v};")
+            emit_ctx.close(mut o)
+        }
+        .Map(k, v) => {
+            each(mut o, "*x")
+            let id = put(mut o, t)
+            let key = copy(mut o, k, "x->ptr[i].key", "at")
+            let val = copy(mut o, v, "x->ptr[i].val", "at")
+            emit_ctx.line(mut o, "{id}(&r, {key}, {val}, at);")
+            emit_ctx.close(mut o)
+        }
+        .Enum(_) => {
+            emit_ctx.line(mut o, "r.tag = x->tag;")
+            variants(mut o, t, .Copy)
+        }
+        _ => variants(mut o, t, .Copy)
+    }
+    emit_ctx.line(mut o, "return r;")
+}
+
+pub fn equal(mut o: emit_ctx.Out, t: types.Ty, a: Str, b: Str) -> Str {
+    if emit_ctx.scalar(o, t) {
+        return "({a} == {b})"
+    }
+    if t == emit_ctx.ty(o, "Str") {
+        return "m_same({a}, {b})"
+    }
+    let id = helper(mut o, .Equal, "equal_", t, none)
+    return "{id}(&{a}, &{b})"
+}
+
+fn require_equal(mut o: emit_ctx.Out, t: types.Ty, a: Str, b: Str) {
+    let cond = equal(mut o, t, a, b)
+    emit_ctx.line(mut o, "if (!{cond}) return false;")
+}
+
+fn equal_body(mut o: emit_ctx.Out, t: types.Ty) {
+    match o.core.types.shapes[t.id].copy() {
+        .Opt(of) => {
+            let cond = equal(mut o, of, "a->value", "b->value")
+            emit_ctx.line(mut o, "return a->some == b->some && (!a->some || {cond});")
+            return
+        }
+        .List(of) => {
+            emit_ctx.line(mut o, "if (a->len != b->len) return false;")
+            each(mut o, "*a")
+            require_equal(mut o, of, "a->ptr[i]", "b->ptr[i]")
+            emit_ctx.close(mut o)
+        }
+        .Map(_, v) => {
+            emit_ctx.line(mut o, "if (a->len != b->len) return false;")
+            each(mut o, "*a")
+            let id = lookup(mut o, t)
+            emit_ctx.line(mut o, "int64_t j = {id}(b, &a->ptr[i].key, a->ptr[i].hash);")
+            emit_ctx.line(mut o, "if (j < 0) return false;")
+            require_equal(mut o, v, "a->ptr[i].val", "b->ptr[j].val")
+            emit_ctx.close(mut o)
+        }
+        .Enum(_) => {
+            emit_ctx.line(mut o, "if (a->tag != b->tag) return false;")
+            variants(mut o, t, .Equal)
+        }
+        _ => variants(mut o, t, .Equal)
+    }
+    emit_ctx.line(mut o, "return true;")
+}
+
+pub fn compare(mut o: emit_ctx.Out, t: types.Ty, a: Str, op: Str, b: Str) -> Str {
+    if op == "==" {
+        return equal(mut o, t, a, b)
+    }
+    if op == "!=" {
+        return "!" + equal(mut o, t, a, b)
+    }
+    if t == emit_ctx.ty(o, "Str") {
+        return "(m_cmp({a}, {b}) {op} 0)"
+    }
+    return "({a} {op} {b})"
+}
+
+pub fn hash(mut o: emit_ctx.Out, t: types.Ty, x: Str) -> Str {
+    if emit_ctx.scalar(o, t) {
+        return "m_mix(m_seed ^ (uint64_t)({x}))"
+    }
+    if t == emit_ctx.ty(o, "Str") {
+        return "m_hash_str({x})"
+    }
+    let id = helper(mut o, .Hash, "hash_", t, none)
+    return "{id}(&{x})"
+}
+
+fn hash_body(mut o: emit_ctx.Out, t: types.Ty) {
+    let suffix = match o.core.types.shapes[t.id] {
+        .Enum(_) => " ^ (uint64_t)x->tag"
+        _ => ""
+    }
+    emit_ctx.line(mut o, "uint64_t h = m_seed{suffix};")
+    variants(mut o, t, .Hash)
+    emit_ctx.line(mut o, "return h;")
+}
+
+fn part(x: Str, i: Int?) -> Str {
+    if let n = i {
+        return emit_ctx.tag(x, n)
+    }
+    return x.copy()
+}
+
+fn variant(
+    mut o: emit_ctx.Out,
+    kind: emit_ctx.Kind,
+    i: Int?,
+    label: Str,
+    fields: List[types.FieldTy]
+) {
+    let parens = i == none or not fields.is_empty()
+    if kind == emit_ctx.Kind.Show {
+        add(
+            mut o,
+            if parens {
+                "{label}("
+            } else {
+                label.copy()
+            }
+        )
+    }
+    let obj = part("*x", i)
+    for j, f in fields {
+        match kind {
+            .Clear => {
+                let p = emit_ctx.field(obj, f, j)
+                let optional = emit_ctx.optional_box(o, f)
+                if optional {
+                    emit_ctx.open(mut o, "if ({p})")
+                }
+                if f.boxed {
+                    defer(mut o, f.type, p, true)
+                } else {
+                    clear(mut o, f.type, p, "stack")
+                }
+                if optional {
+                    emit_ctx.close(mut o)
+                }
+            }
+            .Copy => {
+                let x = emit_ctx.access(mut o, obj, f, j)
+                let v = copy(mut o, f.type, x, "at")
+                store_field(mut o, part("r", i), f, j, v, "at")
+            }
+            .Equal => {
+                let a = emit_ctx.access(mut o, part("*a", i), f, j)
+                let b = emit_ctx.access(mut o, part("*b", i), f, j)
+                require_equal(mut o, f.type, a, b)
+            }
+            .Hash => {
+                let x = emit_ctx.access(mut o, obj, f, j)
+                let h = hash(mut o, f.type, x)
+                emit_ctx.line(mut o, "h = m_mix(h ^ {h});")
+            }
+            .Show => {
+                let sep = if j == 0 {
+                    ""
+                } else {
+                    ", "
+                }
+                add(mut o, "{sep}{f.name}: ")
+                let x = emit_ctx.access(mut o, obj, f, j)
+                sub(mut o, f.type, x)
+            }
+            _ => trap("expected a field helper")
+        }
+    }
+    if kind == emit_ctx.Kind.Show and parens {
+        add(mut o, ")")
+    }
+}
+
+fn variants(mut o: emit_ctx.Out, t: types.Ty, kind: emit_ctx.Kind) {
+    match o.core.types.shapes[t.id].copy() {
+        .Struct(i) => {
+            let s = o.core.types.structs[i].copy()
+            let names = s.name.split("[")[0].split(".")
+            variant(mut o, kind, none, names[names.len() - 1], s.fields)
+        }
+        .Enum(i) => {
+            let vs = o.core.types.enums[i].variants.copy()
+            let x = if kind == emit_ctx.Kind.Equal {
+                "*a"
+            } else {
+                "*x"
+            }
+            for j, v in vs {
+                emit_ctx.open(mut o, "if (({x}).tag == {j})")
+                variant(mut o, kind, j, v.name, v.fields)
+                emit_ctx.close(mut o)
+            }
+        }
+        _ => trap("expected a struct or enum")
+    }
+}
+
+fn simple_text(mut o: emit_ctx.Out, t: types.Ty, x: Str) -> Str? {
+    match o.core.types.shapes[t.id].copy() {
+        .Str => return x.copy()
+        .Bool => return "({x} ? M_STR(\"true\") : M_STR(\"false\"))"
+        .Unit => return emit_ctx.str("()")
+        .Fn(_, _, _) => return emit_ctx.str("fn")
+        .Num(_, int, bits, signed) => {
+            let buf = emit_ctx.tmp(mut o)
+            emit_ctx.line(mut o, "char {buf}[64];")
+            if int {
+                let neg = if signed {
+                    "({x} < 0)"
+                } else {
+                    "false"
+                }
+                return "m_digits({buf}, (uint64_t)({x}), {neg})"
+            }
+            return "m_float({buf}, {x}, {bits == 32})"
+        }
+        _ => return none
+    }
+}
+
+pub fn show(mut o: emit_ctx.Out, t: types.Ty, x: Str, out: Str, loc: Str) {
+    append(mut o, t, x, out, loc, false)
+}
+
+fn append(mut o: emit_ctx.Out, t: types.Ty, x: Str, out: Str, loc: Str, nested: Bool) {
+    if let s = simple_text(mut o, t, x) {
+        let f = if nested and t == emit_ctx.ty(o, "Str") {
+            "m_quote"
+        } else {
+            "m_append"
+        }
+        emit_ctx.line(mut o, "{f}({out}, {s}, {loc});")
+        return
+    }
+    let id = helper(mut o, .Show, "show_", t, none)
+    emit_ctx.line(mut o, "{id}({out}, &{x}, {loc});")
+}
+
+fn add(mut o: emit_ctx.Out, s: Str) {
+    emit_ctx.line(mut o, "m_append(out, {emit_ctx.str(s)}, at);")
+}
+
+fn sub(mut o: emit_ctx.Out, t: types.Ty, x: Str) {
+    append(mut o, t, x, "out", "at", true)
+}
+
+fn show_body(mut o: emit_ctx.Out, t: types.Ty) {
+    let method = match o.core.types.shapes[t.id] {
+        .Struct(i) => o.core.types.structs[i].text
+        .Enum(i) => o.core.types.enums[i].text
+        _ => none
+    }
+    if let id = method {
+        let call = "{o.functions[id]}({emit_ctx.read_arg(o, t, "*x")})"
+        emit_ctx.line(mut o, "MStr s = {call};")
+        emit_ctx.line(mut o, "m_append(out, s, at); m_str_free(&s);")
+        return
+    }
+    match o.core.types.shapes[t.id].copy() {
+        .Opt(of) => {
+            emit_ctx.open(mut o, "if (x->some)")
+            sub(mut o, of, "x->value")
+            emit_ctx.close(mut o)
+            emit_ctx.open(mut o, "else")
+            add(mut o, "none")
+            emit_ctx.close(mut o)
+        }
+        .List(of) => {
+            add(mut o, "[")
+            each(mut o, "*x")
+            emit_ctx.open(mut o, "if (i)")
+            add(mut o, ", ")
+            emit_ctx.close(mut o)
+            sub(mut o, of, "x->ptr[i]")
+            emit_ctx.close(mut o)
+            add(mut o, "]")
+        }
+        .Map(k, v) => {
+            add(mut o, "[")
+            emit_ctx.open(mut o, "if (!x->len)")
+            add(mut o, ":")
+            emit_ctx.close(mut o)
+            each(mut o, "*x")
+            emit_ctx.open(mut o, "if (i)")
+            add(mut o, ", ")
+            emit_ctx.close(mut o)
+            sub(mut o, k, "x->ptr[i].key")
+            add(mut o, ": ")
+            sub(mut o, v, "x->ptr[i].val")
+            emit_ctx.close(mut o)
+            add(mut o, "]")
+        }
+        _ => variants(mut o, t, .Show)
+    }
+}
+
+pub fn output(mut o: emit_ctx.Out, t: types.Ty, x: Str, loc: Str, stream: Str, newline: Bool) {
+    if let s = simple_text(mut o, t, x) {
+        emit_ctx.line(mut o, "m_out({stream}, {s}, {newline});")
+        return
+    }
+    let buf = emit_ctx.declare(mut o, "MStr", "{{0}}")
+    show(mut o, t, x, "&{buf}", loc)
+    emit_ctx.line(mut o, "m_out({stream}, {buf}, {newline});")
+    emit_ctx.line(mut o, "m_str_free(&{buf});")
+}
+
+pub fn lookup(mut o: emit_ctx.Out, t: types.Ty) -> Str = helper(mut o, .Lookup, "lookup_", t, none)
+pub fn rebuild(mut o: emit_ctx.Out, t: types.Ty) -> Str = helper(
+    mut o,
+    .Rebuild,
+    "rebuild_",
+    t,
+    none
+)
+pub fn put(mut o: emit_ctx.Out, t: types.Ty) -> Str = helper(mut o, .Put, "put_", t, none)
+pub fn insert(mut o: emit_ctx.Out, t: types.Ty) -> Str = helper(mut o, .Insert, "insert_", t, none)
+
+pub fn find_map(mut o: emit_ctx.Out, t: types.Ty, x: Str, key: Str) -> Str {
+    let id = helper(mut o, .Find, "find_", t, none)
+    return emit_ctx.declare(mut o, "int64_t", "{id}(&{x}, &{key})")
+}
+
+fn map_body(mut o: emit_ctx.Out, h: emit_ctx.Helper, c: Str, k: types.Ty, v: types.Ty) {
+    let id = h.id.copy()
+    let t = h.t
+    match h.kind {
+        .Find => {
+            let key = emit_ctx.ct(mut o, k)
+            emit_ctx.define(
+                mut o,
+                "static inline __attribute__((pure)) int64_t {id}(const {c} *m, const {key} *key)"
+            )
+            let get = lookup(mut o, t)
+            let code = hash(mut o, k, "*key")
+            emit_ctx.line(mut o, "return {get}(m, key, {code});")
+        }
+        .Lookup => {
+            let key = emit_ctx.ct(mut o, k)
+            emit_ctx.define(
+                mut o,
+                "static inline int64_t {id}(const {c} *m, const {key} *key, uint64_t hash)"
+            )
+            emit_ctx.line(mut o, "if (!m->len) return -1;")
+            emit_ctx.line(mut o, "uint64_t mask = (uint64_t)m->cap * 2 - 1;")
+            emit_ctx.open(mut o, "for (uint64_t h = hash; ; ++h)")
+            emit_ctx.line(mut o, "int64_t i = m->table[h & mask] - 1;")
+            let cond = equal(mut o, k, "m->ptr[i].key", "*key")
+            emit_ctx.line(mut o, "if (i < 0 || (m->ptr[i].hash == hash && {cond})) return i;")
+            emit_ctx.close(mut o)
+        }
+        .Rebuild => {
+            emit_ctx.define(mut o, "static inline void {id}({c} *m)")
+            emit_ctx.line(mut o, "if (!m->cap) return;")
+            emit_ctx.line(mut o, "memset(m->table, 0, (size_t)m->cap * 2 * sizeof(int64_t));")
+            each(mut o, "*m")
+            emit_ctx.line(mut o, "m->table[m_probe(m->table, m->cap, m->ptr[i].hash)] = i+1;")
+            emit_ctx.close(mut o)
+        }
+        .Put => {
+            let key = emit_ctx.ct(mut o, k)
+            let val = emit_ctx.ct(mut o, v)
+            emit_ctx.define(
+                mut o,
+                "static inline void {id}({c} *restrict m, {key} key, {val} val, MAt at)"
+            )
+            let code = hash(mut o, k, "key")
+            emit_ctx.line(mut o, "uint64_t h = {code};")
+            let get = lookup(mut o, t)
+            emit_ctx.line(mut o, "int64_t i = {get}(m, &key, h);")
+            emit_ctx.open(mut o, "if (i >= 0)")
+            drop(mut o, k, "key")
+            drop(mut o, v, "m->ptr[i].val")
+            emit_ctx.line(mut o, "m->ptr[i].val = val;")
+            emit_ctx.line(mut o, "return;")
+            emit_ctx.close(mut o)
+            let add_item = insert(mut o, t)
+            emit_ctx.line(mut o, "{add_item}(m, key, val, h, at);")
+        }
+        .Insert => {
+            let key = emit_ctx.ct(mut o, k)
+            let val = emit_ctx.ct(mut o, v)
+            emit_ctx.define(
+                mut o,
+                "static inline void {id}({c} *restrict m, {key} key, {val} val, uint64_t h, MAt at)"
+            )
+            emit_ctx.open(mut o, "if (M_RARE(m->len == m->cap))")
+            emit_ctx.line(mut o, "m->cap = m_capacity(m->cap, m->len+1, at);")
+            emit_ctx.line(mut o, "m->ptr = m_alloc(m->ptr, m->cap, sizeof *m->ptr, at);")
+            emit_ctx.line(mut o, "m->table = m_alloc(m->table, m->cap, 2 * sizeof(int64_t), at);")
+            let rehash = rebuild(mut o, t)
+            emit_ctx.line(mut o, "{rehash}(m);")
+            emit_ctx.close(mut o)
+            emit_ctx.line(mut o, "m->ptr[m->len] = (struct E{c}){{key, val, h}};")
+            emit_ctx.line(mut o, "m->table[m_probe(m->table, m->cap, h)] = ++m->len;")
+        }
+        _ => trap("expected a map helper")
+    }
+}
+
+pub fn reserve_list(mut o: emit_ctx.Out, t: types.Ty, x: Str, n: Str, loc: Str) {
+    let id = helper(mut o, .Reserve, "reserve_", t, none)
+    emit_ctx.line(mut o, "{id}(&{x}, {n}, {loc});")
+}
+
+fn reserve_body(mut o: emit_ctx.Out) {
+    emit_ctx.line(mut o, "if (M_RARE(n < 0)) M_TRAP(\"negative size\", at);")
+    emit_ctx.open(mut o, "if (M_RARE(n > x->cap))")
+    emit_ctx.line(mut o, "x->cap = m_capacity(x->cap, n, at);")
+    emit_ctx.line(mut o, "x->ptr = m_alloc(x->ptr, x->cap, sizeof *x->ptr, at);")
+    emit_ctx.close(mut o)
+}
+
+fn element(o: emit_ctx.Out, t: types.Ty) -> types.Ty {
+    match o.core.types.shapes[t.id] {
+        .List(of) => return of
+        _ => trap("expected a list")
+    }
+}
+
+pub fn sort(mut o: emit_ctx.Out, t: types.Ty, cmp: types.Ty?) -> Str {
+    _ = emit_ctx.ct(mut o, t)
+    let of = element(o, t)
+    _ = emit_ctx.ct(mut o, of)
+    if let f = cmp {
+        _ = emit_ctx.ct(mut o, f)
+        _ = helper(mut o, .Merge, "merge_by_", t, cmp)
+        return helper(mut o, .Sort, "sort_by_", t, cmp)
+    }
+    _ = helper(mut o, .Merge, "merge_", t, none)
+    return helper(mut o, .Sort, "sort_", t, none)
+}
+
+fn less(mut o: emit_ctx.Out, t: types.Ty, custom: Bool, a: Str, b: Str) -> Str {
+    if custom {
+        return "less({emit_ctx.read_arg(o, t, a)}, {emit_ctx.read_arg(o, t, b)})"
+    }
+    return compare(mut o, t, a, "<", b)
+}
+
+fn sort_body(mut o: emit_ctx.Out, h: emit_ctx.Helper, c: Str) {
+    let of = element(o, h.t)
+    let v = emit_ctx.ct(mut o, of)
+    let custom = h.cmp != none
+    let args = if custom {
+        ", less"
+    } else {
+        ""
+    }
+    let extra = if let f = h.cmp {
+        ", {emit_ctx.ct(mut o, f)} less"
+    } else {
+        ""
+    }
+    let merge = if custom {
+        "merge_by_{c}"
+    } else {
+        "merge_{c}"
+    }
+    if h.kind == emit_ctx.Kind.Sort {
+        emit_ctx.define(mut o, "static inline void {h.id}({c} *x{extra}, MAt at)")
+        emit_ctx.open(mut o, "for (int64_t i = 1; i < x->len; ++i)")
+        let cond = less(mut o, of, custom, "x->ptr[i]", "x->ptr[i-1]")
+        emit_ctx.open(mut o, "if ({cond})")
+        emit_ctx.line(
+            mut o,
+            "{v} *buf = x->len <= 16 ? NULL : m_alloc(NULL, x->len, sizeof *buf, at);"
+        )
+        emit_ctx.line(mut o, "{merge}(x->ptr, buf, x->len{args});")
+        emit_ctx.line(mut o, "m_free(buf); return;")
+        emit_ctx.close(mut o)
+        emit_ctx.close(mut o)
+        return
+    }
+    emit_ctx.define(
+        mut o,
+        "static inline void {merge}({v} *restrict p, {v} *restrict buf, int64_t n{extra})"
+    )
+    emit_ctx.open(mut o, "if (n <= 16)")
+    emit_ctx.open(mut o, "for (int64_t i = 1; i < n; ++i)")
+    emit_ctx.line(mut o, "{v} x = p[i];")
+    emit_ctx.line(mut o, "int64_t j = i;")
+    let before = less(mut o, of, custom, "x", "p[j-1]")
+    emit_ctx.open(mut o, "while (j && {before})")
+    emit_ctx.line(mut o, "p[j] = p[j-1]; --j;")
+    emit_ctx.close(mut o)
+    emit_ctx.line(mut o, "p[j] = x;")
+    emit_ctx.close(mut o)
+    emit_ctx.line(mut o, "return;")
+    emit_ctx.close(mut o)
+    emit_ctx.line(mut o, "int64_t mid = n/2;")
+    emit_ctx.line(mut o, "{merge}(p, buf, mid{args});")
+    emit_ctx.line(mut o, "{merge}(p+mid, buf, n-mid{args});")
+    let out_of_order = less(mut o, of, custom, "p[mid]", "p[mid-1]")
+    emit_ctx.line(mut o, "if (!{out_of_order}) return;")
+    emit_ctx.line(mut o, "int64_t i = 0, j = mid;")
+    emit_ctx.open(mut o, "for (int64_t k = 0; k < n; ++k)")
+    let right = less(mut o, of, custom, "p[j]", "p[i]")
+    emit_ctx.line(mut o, "if (i == mid || (j < n && {right})) buf[k] = p[j++];")
+    emit_ctx.line(mut o, "else buf[k] = p[i++];")
+    emit_ctx.close(mut o)
+    emit_ctx.line(mut o, "memcpy(p, buf, (size_t)n * sizeof *p);")
+}
+
+pub fn generate(mut o: emit_ctx.Out, h: emit_ctx.Helper) {
+    let t = h.t
+    let c = emit_ctx.ct(mut o, t)
+    let id = h.id.copy()
+    match h.kind {
+        .Clear => {
+            emit_ctx.define(mut o, "static inline void {id}({c} *x, MStack *stack)")
+            destroy(mut o, t)
+        }
+        .Item | .Box => {
+            emit_ctx.define(mut o, "static inline void {id}(MStack *s, void *p)")
+            clear(mut o, t, "(*(({c} *)p))", "s")
+            if h.kind == emit_ctx.Kind.Box {
+                emit_ctx.line(mut o, "m_free(p);")
+            }
+        }
+        .Copy => {
+            emit_ctx.define(mut o, "static inline {c} {id}(const {c} *x, MAt at)")
+            copy_body(mut o, t, c)
+        }
+        .Equal => {
+            emit_ctx.define(mut o, "static inline bool {id}(const {c} *a, const {c} *b)")
+            equal_body(mut o, t)
+        }
+        .Hash => {
+            emit_ctx.define(mut o, "static inline uint64_t {id}(const {c} *x)")
+            hash_body(mut o, t)
+        }
+        .Show => {
+            emit_ctx.define(mut o, "static inline void {id}(MStr *out, const {c} *x, MAt at)")
+            show_body(mut o, t)
+        }
+        .Reserve => {
+            emit_ctx.define(mut o, "static inline void {id}({c} *restrict x, int64_t n, MAt at)")
+            reserve_body(mut o)
+        }
+        .Merge | .Sort => sort_body(mut o, h, c)
+        _ => {
+            match o.core.types.shapes[t.id].copy() {
+                .Map(k, v) => map_body(mut o, h, c, k, v)
+                _ => trap("expected a map")
+            }
+        }
+    }
+    emit_ctx.done(mut o)
+}

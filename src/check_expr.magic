@@ -1,0 +1,655 @@
+use ast
+use check
+use check_body
+use check_calls
+use check_ctx
+use check_flow
+use check_types
+use core
+use errors
+use types
+
+// Compare decimal magnitudes so even an out-of-range U64 can be diagnosed.
+fn fits(digits: Str, bound: Str) -> Bool {
+    return digits.len() < bound.len() or (digits.len() == bound.len() and digits <= bound)
+}
+
+fn maximum(bits: Int, signed: Bool) -> Str {
+    if signed {
+        return match bits {
+            8 => "127"
+            16 => "32767"
+            32 => "2147483647"
+            _ => "9223372036854775807"
+        }
+    }
+    return match bits {
+        8 => "255"
+        16 => "65535"
+        32 => "4294967295"
+        _ => "18446744073709551615"
+    }
+}
+
+fn magnitude(bits: Int, signed: Bool) -> Str {
+    if not signed { return "0" }
+    return match bits {
+        8 => "128"
+        16 => "32768"
+        32 => "2147483648"
+        _ => "9223372036854775808"
+    }
+}
+
+
+pub fn is_num(c: check_ctx.Ctx, t: types.Ty) -> Bool {
+    match c.types.shapes[t.id] {
+        .Num(_, _, _, _) => return true
+        _ => return false
+    }
+}
+
+fn number(mut c: check_ctx.Ctx, at: ast.Pos, t: types.Ty, neg: Bool, digits: Str, decimal: Float?) -> check_ctx.Info ! errors.Error {
+    let float = c.float
+    match c.types.shapes[t.id].copy() {
+        .Num(_, integer, bits, signed) => {
+            if integer {
+                if decimal != none { fail check_types.mismatch(c, at, t, float) }
+                let lo = magnitude(bits, signed)
+                let hi = maximum(bits, signed)
+                let negative = neg and digits != "0"
+                let value = if negative { "-{digits}" } else { digits.copy() }
+                if (negative and not fits(digits, lo)) or (not negative and not fits(digits, hi)) {
+                    let min_text = if signed { "-{lo}" } else { "0" }
+                    fail check_ctx.oops(c, at, "{value} doesn't fit in {check_types.quoted(c, t)}.",
+                        "Use a number from {min_text} to {hi}, or choose another type.")
+                }
+                return check_flow.expr(mut c, at, .Int(take value), t)
+            }
+            let value = decimal else (digits.to_float() else -1.0)
+            // Halfway from the largest F32 to the next power of two rounds to infinity.
+            if value < 0.0 or (bits == 32 and value >= 3.4028235677973366e38) {
+                fail check_ctx.oops(c, at, "This number doesn't fit in {check_types.quoted(c, t)}.",
+                    "Use a smaller number or a wider floating-point type.")
+            }
+            return check_flow.expr(mut c, at, .Float(if neg { -value } else { value }), t)
+        }
+        _ => trap("expected a number type")
+    }
+}
+
+pub fn literal(mut c: check_ctx.Ctx, a: ast.Expr, want: types.Ty?) -> check_ctx.Info ! errors.Error {
+    let at = check_ctx.pos(c, a)
+    let b = match c.modules[c.mod].tree.exprs[a.id].kind {
+        .Un(_, of) => of
+        _ => a
+    }
+    let int = c.int
+    let float = c.float
+    let byte = c.u8
+    let boolean = c.bool
+    let str = c.str
+    var t: types.Ty? = none
+    if let w = want {
+        if is_num(c, w) { t = w }
+    }
+    let kind = c.modules[c.mod].tree.exprs[b.id].kind.copy()
+    match take kind {
+        .Bool(value) => return check_flow.expr(mut c, at, .Bool(value), boolean)
+        .Text(parts) => {
+            var text = ""
+            for part in parts {
+                match part {
+                    .Text(s) => { text += s }
+                    .Value(_) => fail check_ctx.oops(c, at, "A pattern needs fixed text.", "Remove the expressions inside this text.")
+                }
+            }
+            return check_flow.expr(mut c, at, .Str(take text), str)
+        }
+        .Byte(value) => return try number(mut c, at, byte, false, "{value}", none)
+        .Float(value) => return try number(mut c, at, t else float, a != b, "", value)
+        .Int(digits) => return try number(mut c, at, t else int, a != b, digits, none)
+        _ => trap("expected a literal")
+    }
+}
+
+pub fn coerce(mut c: check_ctx.Ctx, a: ast.Expr, x: check_ctx.Info, want: types.Ty) -> check_ctx.Info ! errors.Error {
+    if want == x.t or x.t == c.never { return x }
+    let at = check_ctx.pos(c, a)
+    if optional_of(c, want) == x.t {
+        return check_flow.expr(mut c, at, .Some(x.e), want)
+    }
+    fail check_types.mismatch(c, at, want, x.t)
+}
+
+pub fn optional_of(c: check_ctx.Ctx, t: types.Ty) -> types.Ty? {
+    match c.types.shapes[t.id] {
+        .Opt(of) => return of
+        _ => return none
+    }
+}
+
+pub fn check_expr(mut c: check_ctx.Ctx, a: ast.Expr, want: types.Ty?, options: check_ctx.Options) -> check_ctx.Info ! errors.Error {
+    let at = check_ctx.pos(c, a)
+    let x = try raw(mut c, a, want, options)
+    if not options.project { try check_flow.access(mut c, x, at) }
+    if not options.failing {
+        match c.types.shapes[x.t.id] {
+            .Res(_, err) => fail check_ctx.oops(c, at, "This call can fail with {check_types.quoted(c, err)}.",
+                "Use `try` to pass the error on, `else` to handle it, or `_ =` to discard it.")
+            _ => {}
+        }
+    }
+    if x.t == c.never {
+        c.flow.alive = false
+        if not options.exit {
+            fail check_ctx.oops(c, at, "This call stops the program before it can give a value.", "Put it on a line of its own.")
+        }
+    }
+    if options.hint { return x }
+    return try coerce(mut c, a, x, want else return x)
+}
+
+pub fn value(mut c: check_ctx.Ctx, a: ast.Expr, want: types.Ty?) -> check_ctx.Info ! errors.Error {
+    return try check_expr(mut c, a, want, check_ctx.Options())
+}
+
+fn lookup(mut c: check_ctx.Ctx, a: ast.Expr, name: Str, module: Str?, want: types.Ty?) -> check_ctx.Info ! errors.Error {
+    let at = check_ctx.pos(c, a)
+    if module == none and c.outer.has(name) {
+        fail check_ctx.oops(c, at, "A function cannot capture `{name}` from its surroundings.", "Pass the value as a parameter instead.")
+    }
+    if let d = try check_types.item(mut c, at, module, name) {
+        let kind = c.decls[d].kind
+        match kind {
+            .Const => return try check.constant(mut c, d, at)
+            .Fn | .Extern => return try check_calls.reference(mut c, a, d, [], none, want)
+            _ => {}
+        }
+    }
+    fail check_types.unknown(c, at, "name", name, check_calls.names(c))
+}
+
+fn indexed_function(c: check_ctx.Ctx, of: ast.Expr) -> Int? {
+    match c.modules[c.mod].tree.exprs[of.id].kind {
+        .Name(name) => {
+            if c.flow.vars.has(name) { return none }
+            let d = c.modules[c.mod].items.get(name) else return none
+            if c.decls[d].kind == check_ctx.Kind.Fn { return d }
+        }
+        _ => {}
+    }
+    return none
+}
+
+fn indexed_method(c: check_ctx.Ctx, of: ast.Expr) -> Bool {
+    match c.modules[c.mod].tree.exprs[of.id].kind {
+        .Dot(base, _) => {
+            match c.modules[c.mod].tree.exprs[base.id].kind {
+                .TypeRef(_) => return true
+                .Name(name) => return c.modules[c.mod].uses.has(name)
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    return false
+}
+
+fn index(mut c: check_ctx.Ctx, a: ast.Expr, inserting: Bool, base: ast.Expr, args: List[ast.Expr]) -> check_ctx.Info ! errors.Error {
+    if let d = indexed_function(c, base) {
+        let explicit = try check_calls.explicit_types(mut c, a)
+        return try check_calls.reference(mut c, a, d, explicit, none, none)
+    }
+    if indexed_method(c, base) and check_calls.all_types(c, args) {
+        return try check_calls.call(mut c, a, none, true)
+    }
+    let at = check_ctx.pos(c, a)
+    let of = try value(mut c, base, none)
+    var key = c.int
+    var owns_key = false
+    let t = match c.types.shapes[of.t.id] {
+        .List(elem) => elem
+        .Map(from, to) => {
+            key = from
+            owns_key = inserting
+            to
+        }
+        .Str => c.u8
+        _ => fail check_ctx.oops(c, at, "{check_types.quoted(c, of.t)} can't be indexed.", "Use brackets on a List, Map or Str.")
+    }
+    try check_types.arity(c, at, "index", 1, args.len(), "argument")
+    let n = c.flow.locks.len()
+    try check_flow.hold(mut c, of, "read", 0, at)
+    var k = try value(mut c, args[0], key)
+    if owns_key {
+        let pos = check_ctx.pos(c, args[0])
+        k = try check_flow.own(mut c, pos, k, false)
+    }
+    check_flow.release(mut c, n)
+    return check_flow.expr(mut c, at, .Index(of.e, k.e), t)
+}
+
+fn slice(mut c: check_ctx.Ctx, a: ast.Expr, base: ast.Expr, start: ast.Expr?, end: ast.Expr?, closed: Bool) -> check_ctx.Info ! errors.Error {
+    let of = try value(mut c, base, none)
+    let at = check_ctx.pos(c, a)
+    match c.types.shapes[of.t.id] {
+        .List(_) | .Str => {}
+        _ => fail check_ctx.oops(c, at, "{check_types.quoted(c, of.t)} can't be sliced.", "Use a List or Str before the brackets.")
+    }
+    let n = c.flow.locks.len()
+    try check_flow.hold(mut c, of, "read", 0, at)
+    let int = c.int
+    var from = core.Expr(id: -1)
+    var to = core.Expr(id: -1)
+    if let x = start { from = (try value(mut c, x, int)).e }
+    if let x = end { to = (try value(mut c, x, int)).e }
+    if closed {
+        if end == none { fail check_ctx.oops(c, at, "An inclusive slice needs an end.", "Use `..` to go to the end.") }
+        let one = check_flow.expr(mut c, at, .Int("1"), int)
+        to = check_flow.expr(mut c, at, .Bin("+", to, one.e), int).e
+    }
+    check_flow.release(mut c, n)
+    return check_flow.expr(mut c, at, .Slice(of.e, from, to), of.t)
+}
+
+
+fn element(mut c: check_ctx.Ctx, a: ast.Expr, mut t: types.Ty?) -> core.Expr ! errors.Error {
+    let at = check_ctx.pos(c, a)
+    let x = try value(mut c, a, t)
+    let owned = try check_flow.own(mut c, at, x, false)
+    if t == none { t = owned.t }
+    return owned.e
+}
+
+fn collection(mut c: check_ctx.Ctx, a: ast.Expr, want: types.Ty?, list: Bool, items: List[ast.Expr], entries: List[ast.Entry]) -> check_ctx.Info ! errors.Error {
+    let at = check_ctx.pos(c, a)
+    var key: types.Ty? = none
+    var val: types.Ty? = none
+    if let w = want {
+        match c.types.shapes[w.id] {
+            .List(of) => {
+                if list { val = of }
+            }
+            .Map(from, to) => {
+                if not list {
+                    key = from
+                    val = to
+                }
+            }
+            _ => {}
+        }
+    }
+    if val == none and items.is_empty() and entries.is_empty() {
+        let name = if list { "list" } else { "map" }
+        let example = if list { "List[Int]" } else { "Map[Str, Int]" }
+        fail check_ctx.oops(c, at, "An empty {name} needs a type.", "Write the type, for example `{example}`.")
+    }
+    let known = val != none
+    if list {
+        var xs: List[core.Expr] = []
+        for item in items { xs.push(try element(mut c, item, mut val)) }
+        let t = if known { want else trap("missing list") } else {
+            try check_types.list_of(mut c, val else trap("missing element"), at)
+        }
+        return check_flow.expr(mut c, at, .List(take xs), t)
+    }
+    var xs: List[core.Entry] = []
+    for entry in entries {
+        let k = try element(mut c, entry.key, mut key)
+        xs.push(core.Entry(key: k, value: try element(mut c, entry.value, mut val)))
+    }
+    let t = if known { want else trap("missing map") } else {
+        try check_types.map_of(mut c, key else trap("missing key"), val else trap("missing value"), at)
+    }
+    return check_flow.expr(mut c, at, .MapLit(take xs), t)
+}
+
+fn ordering(op: Str) -> Bool = op == "<" or op == ">" or op == "<=" or op == ">="
+
+pub fn operation(c: check_ctx.Ctx, at: ast.Pos, op: Str, t: types.Ty) -> types.Ty ! errors.Error {
+    if op == "==" or op == "!=" {
+        try check_types.comparable(c, at, t)
+        return c.bool
+    }
+    if ordering(op) {
+        if check_calls.ordered(c, t) { return c.bool }
+    } else {
+        if op == "+" and t == c.str { return t }
+        match c.types.shapes[t.id] {
+            .Num(_, integer, _, _) => {
+                if integer or ["+", "-", "*", "/", "%"].contains(op) { return t }
+            }
+            _ => {}
+        }
+    }
+    fail check_ctx.oops(c, at, "`{op}` doesn't work on {check_types.quoted(c, t)}.", "Choose compatible operands, or convert them to numbers first.")
+}
+
+fn needs_type(c: check_ctx.Ctx, a: ast.Expr) -> Bool {
+    match c.modules[c.mod].tree.exprs[a.id].kind {
+        .None | .Variant(_) | .Int(_) | .Float(_) => return true
+        .Call(of, _) => {
+            match c.modules[c.mod].tree.exprs[of.id].kind {
+                .Variant(_) => return true
+                _ => return false
+            }
+        }
+        .Un(op, of) => return op == "-" and needs_type(c, of)
+        .List(items) => return items.is_empty()
+        .MapLit(items) => return items.is_empty()
+        _ => return false
+    }
+}
+
+fn constructor_hint(c: check_ctx.Ctx, of: ast.Expr) -> ast.Type? {
+    match c.modules[c.mod].tree.exprs[of.id].kind {
+        .TypeRef(t) => {
+            match t.kind {
+                .Name(module, name, args) => {
+                    if args.is_empty() {
+                        if module != none { return none }
+                        if let d = c.modules[c.mod].items.get(name) {
+                            if not c.decls[d].generics.is_empty() { return none }
+                        }
+                    }
+                    return t.copy()
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    return none
+}
+
+pub fn hint(mut c: check_ctx.Ctx, a: ast.Expr) -> types.Ty? ! errors.Error {
+    let kind = c.modules[c.mod].tree.exprs[a.id].kind.copy()
+    match kind {
+        .Mut(of) => return try hint(mut c, of)
+        .Take(of) => return try hint(mut c, of)
+        .Name(name) => {
+            let l = c.flow.vars.get(name) else return none
+            return c.f.locals[l.id].type
+        }
+        .Dot(of, name) => {
+            let t = (try hint(mut c, of)) else return none
+            match c.types.shapes[t.id] {
+                .Struct(i) => {
+                    for f in c.types.structs[i].fields {
+                        if f.name == name { return f.type }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .Index(of, _) => {
+            let t = (try hint(mut c, of)) else return none
+            match c.types.shapes[t.id] {
+                .Str => return c.u8
+                .List(elem) => return elem
+                .Opt(elem) => return elem
+                .Map(_, to) => return to
+                _ => {}
+            }
+        }
+        .Byte(_) => return c.u8
+        .Call(of, _) => {
+            if let t = constructor_hint(c, of) { return try check_types.resolve(mut c, t) }
+        }
+        _ => {}
+    }
+    return none
+}
+
+fn join_skipped(mut c: check_ctx.Ctx, take parent: check_ctx.Flow) {
+    let child = check_flow.end_fork(mut c, take parent)
+    let paths = [c.flow.copy(), take child]
+    check_flow.join(mut c, paths)
+}
+
+fn binary(mut c: check_ctx.Ctx, at: ast.Pos, want: types.Ty?, op: Str, left: ast.Expr, right: ast.Expr) -> check_ctx.Info ! errors.Error {
+    if op == "and" or op == "or" {
+        let boolean = c.bool
+        let l = try value(mut c, left, boolean)
+        let parent = check_flow.fork(mut c)
+        let r = try value(mut c, right, boolean)
+        join_skipped(mut c, take parent)
+        if op == "and" { return check_flow.expr(mut c, at, .And(l.e, r.e), boolean) }
+        return check_flow.expr(mut c, at, .Or(l.e, r.e), boolean)
+    }
+    let eq = op == "==" or op == "!="
+    let comparison = eq or ordering(op)
+    let fixed = match c.modules[c.mod].tree.exprs[left.id].kind {
+        .None | .Int(_) | .Float(_) => true
+        _ => false
+    }
+    // A literal has no effects. Its type can come from a call on the right.
+    if fixed and not needs_type(c, right) and (comparison or want == none) {
+        let r = try value(mut c, right, none)
+        let l = try value(mut c, left, r.t)
+        let t = try operation(c, at, op, l.t)
+        return check_flow.expr(mut c, at, .Bin(op.copy(), l.e, r.e), t)
+    }
+    var expected = want
+    if comparison { expected = none }
+    if expected == none and needs_type(c, left) and not needs_type(c, right) {
+        expected = try hint(mut c, right)
+    }
+    var l = try check_expr(mut c, left, expected, check_ctx.Options(hint: true))
+    if eq {
+        if let other = try hint(mut c, right) {
+            if optional_of(c, other) == l.t { l = try coerce(mut c, left, l, other) }
+        }
+    }
+    let n = c.flow.locks.len()
+    if eq or not check_types.plain(c, l.t) { try check_flow.hold(mut c, l, "read", 0, at) }
+    let r = try value(mut c, right, l.t)
+    check_flow.release(mut c, n)
+    let t = try operation(c, at, op, l.t)
+    return check_flow.expr(mut c, at, .Bin(op.copy(), l.e, r.e), t)
+}
+
+fn unary(mut c: check_ctx.Ctx, a: ast.Expr, want: types.Ty?, op: Str, base: ast.Expr) -> check_ctx.Info ! errors.Error {
+    if op == "-" {
+        let number = match c.modules[c.mod].tree.exprs[base.id].kind {
+            .Int(_) | .Float(_) => true
+            _ => false
+        }
+        if number { return try literal(mut c, a, want) }
+    }
+    let at = check_ctx.pos(c, a)
+    var expected = want
+    if op == "not" { expected = c.bool }
+    let of = try check_expr(mut c, base, expected, check_ctx.Options(hint: op != "not"))
+    let valid = match c.types.shapes[of.t.id] {
+        .Num(_, integer, _, signed) => if op == "~" { integer } else { signed }
+        _ => op == "not"
+    }
+    if not valid {
+        let fix = if op == "~" { "Use an integer." } else { "Use a signed number." }
+        fail check_ctx.oops(c, at, "`{op}` can't be used on {check_types.quoted(c, of.t)}.", fix)
+    }
+    return check_flow.expr(mut c, at, .Un(op.copy(), of.e), of.t)
+}
+
+
+fn check_fallback(mut c: check_ctx.Ctx, at: ast.Pos, of: check_ctx.Info, x: check_ctx.Info) ! errors.Error {
+    if check_types.plain(c, x.t) { return }
+    let view = check_flow.view(c, x)
+    if check_flow.view(c, of) {
+        if not view {
+            match c.f.exprs[x.e.id].kind {
+                .Str(_) => {}
+                _ => fail check_ctx.oops(c, at, "This `else` mixes a view with a new owner.", "Make a copy of the optional view with `.copy()` first.")
+            }
+        }
+    } else {
+        _ = try check_flow.own(mut c, at, x, false)
+    }
+    if view {
+        let n = c.flow.locks.len()
+        try check_flow.hold(mut c, x, "read", 0, at)
+        for i in n..c.flow.locks.len() {
+            if c.flow.scope.contains(c.flow.locks[i].path.root) {
+                fail check_ctx.oops(c, at, "This view outlives its owner in the `else` block.", "Return a copy from a separate function instead.")
+            }
+        }
+    }
+}
+
+fn handle(mut c: check_ctx.Ctx, at: ast.Pos, want: types.Ty?, base: ast.Expr, propagate: Bool, name: Str?, nodes: List[ast.Stmt]) -> check_ctx.Info ! errors.Error {
+    if c.task != none {
+        fail check_ctx.oops(c, at, "`try` and `else` cannot run inside `together`.", "Handle the result in a separate function first.")
+    }
+    let of = try check_expr(mut c, base, want, check_ctx.Options(failing: true, hint: true))
+    var err: types.Ty? = none
+    let t = match c.types.shapes[of.t.id] {
+        .Res(ok, error) => {
+            err = error
+            ok
+        }
+        .Opt(elem) => elem
+        _ => of.t
+    }
+    if propagate {
+        let e = err else fail check_ctx.oops(c, at, "This expression cannot fail.", "Remove `try` here.")
+        if not c.in_fn or c.f.err != e {
+            fail check_ctx.oops(c, at, "This `try` needs a function that can fail with {check_types.quoted(c, e)}.",
+                "Add `! {check_types.show(c, e)}` to the function or use `else`.")
+        }
+        return check_flow.expr(mut c, at, .Try(of.e), t)
+    }
+    if err == none and optional_of(c, of.t) == none {
+        fail check_ctx.oops(c, at, "A value of type {check_types.quoted(c, of.t)} doesn't need `else`.", "Use `else` after an optional value or a failing call.")
+    }
+    let parent = check_flow.fork(mut c)
+    var error: core.Var? = none
+    if let n = name {
+        let e = err else fail check_ctx.oops(c, at, "An empty optional has no error to name.", "Remove the error name after `else`.")
+        error = try check_flow.bind(mut c, at, n, e, .Own, false, "variable")
+    }
+    var end = nodes.len()
+    var tail: ast.Expr? = none
+    if let last = nodes.last() {
+        match last.kind {
+            .Do(v) => {
+                tail = v
+                end -= 1
+            }
+            _ => {}
+        }
+    }
+    var body = try check_body.block(mut c, nodes[0..end])
+    var result: core.Expr? = none
+    if let v = tail {
+        let x = try check_expr(mut c, v, t, check_ctx.Options(exit: true))
+        if x.t == c.never {
+            body.push(check_body.discard(c, nodes[end].at, x))
+        } else {
+            try check_fallback(mut c, nodes[end].at, of, x)
+            result = x.e
+        }
+    }
+    if c.flow.alive and result == none and t != c.unit {
+        fail check_ctx.oops(c, at, "This `else` needs a value of type {check_types.quoted(c, t)}.", "End the block with a value, or leave it with `return`.")
+    }
+    check_flow.finish(mut c)
+    join_skipped(mut c, take parent)
+    return check_flow.expr(mut c, at, .Else(of.e, error, take body, result), t)
+}
+
+fn text(mut c: check_ctx.Ctx, a: ast.Expr, parts: List[ast.Part]) -> check_ctx.Info ! errors.Error {
+    let at = check_ctx.pos(c, a)
+    let n = c.flow.locks.len()
+    var out: List[core.Part] = []
+    var fixed = true
+    for part in parts {
+        match part {
+            .Text(s) => out.push(.Text(s.copy()))
+            .Value(v) => {
+                fixed = false
+                let x = try value(mut c, v, none)
+                if not check_types.plain(c, x.t) { try check_flow.hold(mut c, x, "read", 0, at) }
+                out.push(.Value(x.e))
+            }
+        }
+    }
+    if fixed { return try literal(mut c, a, none) }
+    check_flow.release(mut c, n)
+    let str = c.str
+    return check_flow.expr(mut c, at, .Text(take out), str)
+}
+
+fn dot(mut c: check_ctx.Ctx, a: ast.Expr, of: ast.Expr, name: Str, t: types.Ty?) -> check_ctx.Info ! errors.Error {
+    let kind = c.modules[c.mod].tree.exprs[of.id].kind.copy()
+    match kind {
+        .TypeRef(type) => {
+            if not (try check_calls.is_constant(mut c, of, type)) { return try check_calls.call(mut c, a, t, true) }
+        }
+        .Name(module) => {
+            if c.modules[c.mod].uses.has(module) and not c.flow.vars.has(module) {
+                return try lookup(mut c, a, name, module, t)
+            }
+        }
+        _ => {}
+    }
+    let x = try check_expr(mut c, of, none, check_ctx.Options(project: true))
+    return try check_calls.field(mut c, a, x)
+}
+
+fn raw(mut c: check_ctx.Ctx, a: ast.Expr, want: types.Ty?, options: check_ctx.Options) -> check_ctx.Info ! errors.Error {
+    let at = check_ctx.pos(c, a)
+    var t = want
+    if let w = want {
+        if let elem = optional_of(c, w) { t = elem }
+    }
+    let kind = c.modules[c.mod].tree.exprs[a.id].kind.copy()
+    match kind {
+        .Int(_) | .Float(_) | .Byte(_) | .Bool(_) => return try literal(mut c, a, t)
+        .Unit => {
+            let unit = c.unit
+            return check_flow.expr(mut c, at, .Unit, unit)
+        }
+        .None => {
+            var example = "Str"
+            if let w = want {
+                if optional_of(c, w) != none { return check_flow.expr(mut c, at, .None, w) }
+                example = check_types.show(c, w)
+            }
+            fail check_ctx.oops(c, at, "`none` needs an optional type.", "Write a type such as `{example}?`.")
+        }
+        .Text(parts) => return try text(mut c, a, parts)
+        .Name(name) => {
+            let found = c.flow.vars.get(name)
+            if let l = found { return try check_flow.read(mut c, at, l, options.replacing) }
+            return try lookup(mut c, a, name, none, t)
+        }
+        .TypeRef(type) => {
+            match type.kind {
+                .Name(module, name, _) => return try lookup(mut c, a, name, module, t)
+                _ => {}
+            }
+        }
+        .Dot(of, name) => return try dot(mut c, a, of, name, t)
+        .Variant(_) | .Call(_, _) => return try check_calls.call(mut c, a, t, false)
+        .Take(of) => {
+            let x = try value(mut c, of, none)
+            return try check_flow.move(mut c, at, x)
+        }
+        .Mut(_) => fail check_ctx.oops(c, at, "`mut` only marks an argument that can change.", "Remove `mut` outside a call.")
+        .Slice(of, from, to, closed) => return try slice(mut c, a, of, from, to, closed)
+        .Index(of, args) => return try index(mut c, a, options.inserting, of, args)
+        .List(items) => return try collection(mut c, a, t, true, items, [])
+        .MapLit(items) => return try collection(mut c, a, t, false, [], items)
+        .Un(op, of) => return try unary(mut c, a, t, op, of)
+        .Bin(op, left, right) => return try binary(mut c, at, t, op, left, right)
+        .Try(of) => return try handle(mut c, at, want, of, true, none, [])
+        .Else(of, name, nodes) => return try handle(mut c, at, want, of, false, name, nodes)
+        .Lambda(_, _) => return try check.lambda(mut c, a, t)
+        .IfVal(_) | .Match(_, _) => return try check_body.choice(mut c, a, want)
+        .Range(_, _, _) => {}
+    }
+    fail check_ctx.oops(c, at, "This is not a value.", "Use a variable, a literal or a call here.")
+}
+

@@ -1,0 +1,670 @@
+use ast
+use check_body
+use check_ctx
+use check_expr
+use check_flow
+use check_types
+use core
+use errors
+use modules
+use parse
+use types
+
+fn distinct_fields(c: check_ctx.Ctx, fields: List[ast.Field]) ! errors.Error {
+    var seen: Map[Str, Bool] = [:]
+    for f in fields { try check_types.distinct(c, f.at, f.name, "field", mut seen) }
+}
+
+fn validate(c: check_ctx.Ctx, d: check_ctx.Decl) ! errors.Error {
+    let kind = match d.kind {
+        .Struct | .Enum => "type"
+        .Const => "constant"
+        _ => "name"
+    }
+    try check_types.spelling(c, d.at, d.name, kind)
+    if kind == "type" and check_types.built_types.contains(d.name) {
+        fail check_ctx.oops(c, d.at, "`{d.name}` is a built-in type.", "Choose another name for this type.")
+    }
+    var seen: Map[Str, Bool] = [:]
+    for g in d.generics { try check_types.distinct(c, d.at, g, "type parameter", mut seen) }
+    try distinct_fields(c, d.fields)
+    seen.clear()
+    for v in d.variants { try check_types.distinct(c, v.at, v.name, "variant", mut seen) }
+    for v in d.variants { try distinct_fields(c, v.fields) }
+    seen.clear()
+    for i in d.fns { try check_types.distinct(c, c.decls[i].at, c.decls[i].name, "method", mut seen) }
+    for i in d.fns {
+        try validate(c, c.decls[i])
+        seen.clear()
+        for g in d.generics { try check_types.distinct(c, c.decls[i].at, g, "type parameter", mut seen) }
+        for g in c.decls[i].generics { try check_types.distinct(c, c.decls[i].at, g, "type parameter", mut seen) }
+    }
+    seen.clear()
+    for p in d.params {
+        if p.name != "_" { try check_types.distinct(c, p.at, p.name, "parameter", mut seen) }
+    }
+}
+
+fn function(mod: Int, f: ast.Function) -> check_ctx.Decl {
+    return check_ctx.Decl(mod: mod, at: f.at, name: f.name.copy(), public: f.public, kind: .Fn,
+        generics: f.generics.copy(), params: f.params.copy(), receiver: f.receiver, ret: f.ret.copy(), err: f.err.copy(), code: f.code.copy())
+}
+
+fn definition(mut c: check_ctx.Ctx, def: ast.Definition, kind: check_ctx.Kind) -> check_ctx.Decl {
+    var ids: List[Int] = []
+    let mod = c.mod
+    for f in def.fns {
+        ids.push(c.decls.len())
+        c.decls.push(function(mod, f))
+    }
+    return check_ctx.Decl(mod: mod, at: def.at, kind: kind, name: def.name.copy(), public: def.public,
+        generics: def.generics.copy(), fns: take ids)
+}
+
+fn declaration(mut c: check_ctx.Ctx, item: ast.Item) -> check_ctx.Decl {
+    match item {
+        .Fn(f) => return function(c.mod, f)
+        .Extern(at, name, params, ret) => return check_ctx.Decl(mod: c.mod, at: at, kind: .Extern, name: name.copy(),
+            params: params.copy(), ret: ret.copy())
+        .Const(at, name, public, type, value) => return check_ctx.Decl(mod: c.mod, at: at, kind: .Const, name: name.copy(),
+            public: public, ret: type.copy(), value: value)
+        .Test(at, name, body) => return check_ctx.Decl(mod: c.mod, at: at, kind: .Test, name: name.copy(), code: .Block(body.copy()))
+        .Struct(def, fields) => {
+            var d = definition(mut c, def, .Struct)
+            d.fields = fields.copy()
+            return d
+        }
+        .Enum(def, variants) => {
+            var d = definition(mut c, def, .Enum)
+            d.variants = variants.copy()
+            return d
+        }
+        .Use(_, _) => trap("expected a declaration")
+    }
+}
+
+fn available(c: check_ctx.Ctx, at: ast.Pos, name: Str) ! errors.Error {
+    if c.modules[c.mod].items.has(name) or c.modules[c.mod].uses.has(name) {
+        fail check_ctx.oops(c, at, "`{name}` is defined twice in this file.", "Choose a different name for one of them.")
+    }
+}
+
+fn collect(mut c: check_ctx.Ctx, items: List[ast.Item]) ! errors.Error {
+    let mod = c.mod
+    for item in items {
+        match item {
+            .Use(at, name) => {
+                try available(c, at, name)
+                try check_types.spelling(c, at, name, "module")
+                c.modules[mod].uses[name.copy()] = check_ctx.Import(at: at)
+            }
+            _ => {
+                let d = declaration(mut c, item)
+                if d.kind == check_ctx.Kind.Test {
+                    c.modules[mod].tests.push(c.decls.len())
+                } else {
+                    try available(c, d.at, d.name)
+                    try validate(c, d)
+                    c.modules[mod].items[d.name.copy()] = c.decls.len()
+                }
+                c.decls.push(take d)
+            }
+        }
+    }
+}
+
+// Register all names before following imports, so files can use each other.
+fn visit(mut c: check_ctx.Ctx, name: Str, at: ast.Pos?) -> Int ! errors.Error {
+    let from = if at == none { "" } else { c.files[c.mod].copy() }
+    let source = (try modules.load(name, from)) else {
+        if let pos = at {
+            fail check_ctx.oops(c, pos, "Can't find `{name}`.", "Put `{name}.magic` beside this file or in the standard library.")
+        }
+        fail errors.oops(name, ast.Pos(line: 1, col: 1), "Can't find `{name}`.", "Check the file name.")
+    }
+    let key = modules.normalize(source.file)
+    if let id = c.by_file.get(key) { return id }
+    var prefix = ""
+    if at != none {
+        prefix = name + "."
+        for m in c.modules {
+            if m.prefix == prefix {
+                prefix = source.file + "."
+                break
+            }
+        }
+    }
+    let mod = c.modules.len()
+    var tree = try parse.parse(source.text, source.file)
+    let items = tree.items.copy()
+    tree.items.clear()
+    c.by_file[take key] = mod
+    c.files.push(source.file.copy())
+    c.modules.push(check_ctx.Module(tree: take tree, prefix: take prefix))
+    c.mod = mod
+    try collect(mut c, items)
+    let names = c.modules[mod].uses.keys()
+    for n in names {
+        let pos = c.modules[mod].uses[n].at
+        let child = try visit(mut c, n, pos)
+        c.mod = mod
+        c.modules[mod].uses[n.copy()].mod = child
+    }
+    return mod
+}
+
+fn mode(pass: types.Pass) -> core.Mode {
+    return match pass {
+        .Read => core.Mode.Read
+        .Mut => core.Mode.Mut
+        .Take => core.Mode.Own
+    }
+}
+
+fn parameter(mut c: check_ctx.Ctx, at: ast.Pos, name: Str, pass: core.Mode, t: types.Ty) ! errors.Error {
+    _ = try check_flow.bind(mut c, at, name, t, pass, pass != core.Mode.Read, "parameter")
+    c.f.params += 1
+}
+
+fn external(mut c: check_ctx.Ctx, at: ast.Pos, f: core.Fn) -> Int ! errors.Error {
+    var valid = check_types.plain(c, f.ret)
+    var params: List[types.Ty] = []
+    for l in f.locals {
+        if l.mode != core.Mode.Read or (l.type != c.str and not check_types.plain(c, l.type)) {
+            valid = false
+        }
+        params.push(l.type)
+    }
+    if not valid {
+        fail check_ctx.oops(c, at, "The extern function `{f.name}` can only use plain values and read Str arguments.",
+            "Use plain types for C results and remove any `mut` or `take`.")
+    }
+    for id, old in c.externs {
+        if old.name == f.name {
+            if old.ret != f.ret or old.params != params {
+                fail check_ctx.oops(c, at, "There are two signatures for the C function `{f.name}`.", "Use the same signature everywhere.")
+            }
+            return id
+        }
+    }
+    let id = c.externs.len()
+    c.externs.push(core.Extern(name: f.name.copy(), params: take params, ret: f.ret))
+    return id
+}
+
+fn header(mut c: check_ctx.Ctx, d: Int, owner: types.Ty?, take name: Str, generic: Bool, site: check_ctx.Site) -> core.Fn ! errors.Error {
+    var f = check_ctx.empty_fn()
+    f.at = core.At(file: c.mod, line: c.decls[d].at.line)
+    f.name = take name
+    if let pass = c.decls[d].receiver {
+        let t = owner else trap("missing receiver type")
+        f.locals.push(core.Local(name: "self", type: t, mode: mode(check_ctx.pass(pass))))
+    }
+    let params = c.decls[d].params.copy()
+    for p in params {
+        if f.locals.len() > 0 and p.name == "self" and c.decls[d].receiver != none {
+            fail check_ctx.oops(c, p.at, "`self` is already a name in this function.", "Give the new variable a different name.")
+        }
+        let t = try check_types.resolve(mut c, p.type)
+        f.locals.push(core.Local(name: p.name.copy(), type: t, mode: mode(check_ctx.pass(p.mode))))
+    }
+    f.params = f.locals.len()
+    let ret = c.decls[d].ret.copy()
+    f.ret = check_types.resolve_return(mut c, ret) else (e) {
+        if generic {
+            fail errors.oops(c.files[site.mod], site.at, e.message, "{e.fix} Check {f.name} on line {f.at.line}.")
+        }
+        fail e.copy()
+    }
+    let err = c.decls[d].err.copy()
+    if let type = err {
+        let t = try check_types.resolve(mut c, type)
+        f.err = try check_types.error_type(c, type.at, t)
+    }
+    return f
+}
+
+fn specialize(mut c: check_ctx.Ctx, d: Int, owner: types.Ty?, args: List[types.Ty], site: check_ctx.Site) -> Int ! errors.Error {
+    var key = ""
+    var name = ""
+    var sub: Map[Str, types.Ty] = [:]
+    if let t = owner {
+        key = c.types.keys[t.id].copy()
+        name = check_types.show(c, t) + "."
+        sub = c.info[t.id].sub.copy()
+    }
+    let generic = not sub.is_empty() or not args.is_empty()
+    key += check_types.type_args(c, args, false)
+    if let id = c.decls[d].instances.get(key) { return id }
+    name += c.decls[d].name + check_types.type_args(c, args, true)
+    if name.len() > 8192 or c.depth >= 64 {
+        fail errors.oops(c.files[site.mod], site.at, "The generic function `{c.decls[d].name}` keeps making new types.",
+            "Use the same type arguments in recursive calls.")
+    }
+    for i, t in args { sub[c.decls[d].generics[i].copy()] = t }
+    let old_mod = c.mod
+    let old_sub = c.sub.copy()
+    c.mod = c.decls[d].mod
+    c.sub = take sub
+    let ext = c.decls[d].kind == check_ctx.Kind.Extern
+    // Resolving a parameter can discover methods. Queue those before this body.
+    let f = try header(mut c, d, owner, take name, not args.is_empty(), site)
+    let id = c.fns.len()
+    var result = id
+    if ext {
+        let at = c.decls[d].at
+        result = try external(mut c, at, f)
+    } else {
+        var note = ""
+        var first: check_ctx.Site? = none
+        var depth = 0
+        if generic {
+            first = c.first else site
+            note = "{f.name} was used at {c.files[site.mod]}:{site.at.line}."
+            if let start = c.first { note += " The first use was at {c.files[start.mod]}:{start.at.line}." }
+            depth = c.depth + 1
+        }
+        c.fns.push(take f)
+        c.jobs.push(.Body(d, id, c.sub.copy(), first, take note, depth))
+    }
+    c.decls[d].instances[take key] = result
+    c.mod = old_mod
+    c.sub = take old_sub
+    return result
+}
+
+pub fn signature(mut c: check_ctx.Ctx, d: Int, owner: types.Ty?, args: List[types.Ty], at: ast.Pos) -> Int ! errors.Error {
+    let site = check_ctx.Site(mod: c.mod, at: at)
+    return try specialize(mut c, d, owner, args, site)
+}
+
+fn validate_method(mut c: check_ctx.Ctx, d: Int, record: Bool) ! errors.Error {
+    let drop = c.decls[d].name == "drop"
+    if not drop and c.decls[d].name != "text" { return }
+    let at = c.decls[d].at
+    if drop and not record {
+        fail check_ctx.oops(c, at, "An enum cannot have a drop method.", "Wrap the enum in a struct and put `drop` there.")
+    }
+    let pass = if drop { ast.Mode.Mut } else { ast.Mode.Read }
+    let t = if drop { c.unit } else { c.str }
+    let ret = c.decls[d].ret.copy()
+    if c.decls[d].receiver == pass and c.decls[d].params.is_empty() and c.decls[d].generics.is_empty() and
+        c.decls[d].err == none and (try check_types.resolve_return(mut c, ret)) == t { return }
+    if drop {
+        fail check_ctx.oops(c, at, "A drop method needs just a mutable receiver and no result.", "Write `fn drop(mut self) {{ ... }}`.")
+    }
+    fail check_ctx.oops(c, at, "A text method needs to read the value and return Str.", "Write `fn text(self) -> Str {{ ... }}`.")
+}
+
+pub fn methods(mut c: check_ctx.Ctx, t: types.Ty, site: check_ctx.Site) ! errors.Error {
+    let d = c.info[t.id].d
+    let mod = c.mod
+    let sub = c.sub.copy()
+    let depth = c.depth
+    let first = c.first
+    c.mod = c.decls[d].mod
+    c.sub = c.info[t.id].sub.copy()
+    c.depth = 0
+    c.first = none
+    let ids = c.decls[d].fns.copy()
+    let record = c.decls[d].kind == check_ctx.Kind.Struct
+    for m in ids {
+        try validate_method(mut c, m, record)
+        if not c.decls[m].generics.is_empty() { continue }
+        let id = try specialize(mut c, m, t, [], site)
+        match c.types.shapes[t.id] {
+            .Struct(i) => {
+                if c.decls[m].name == "drop" { c.types.structs[i].drop = id }
+                if c.decls[m].name == "text" { c.types.structs[i].text = id }
+            }
+            .Enum(i) => {
+                if c.decls[m].name == "text" { c.types.enums[i].text = id }
+            }
+            _ => trap("expected a named type")
+        }
+    }
+    for i, f in c.decls[d].fields {
+        if f.value != none { c.jobs.push(.Default(t, i)) }
+    }
+    c.mod = mod
+    c.sub = take sub
+    c.depth = depth
+    c.first = first
+}
+
+// A nested expression has its own names and control flow. Defaults and constants
+// still allocate expressions in the caller's table, so their indices stay valid.
+struct Env {
+    mod: Int
+    sub: Map[Str, types.Ty]
+    flow: check_ctx.Flow
+    loops: List[check_ctx.Loop]
+    task: check_ctx.Task?
+    outer: Map[Str, core.Var]
+    dropping: core.Var?
+    in_fn: Bool
+    constant: Bool
+    first: check_ctx.Site?
+    note: Str
+    depth: Int
+}
+
+fn context(mut c: check_ctx.Ctx, mod: Int, take sub: Map[Str, types.Ty]) {
+    c.mod = mod
+    c.sub = take sub
+    c.flow = check_ctx.Flow()
+    c.loops.clear()
+    c.task = none
+    c.outer.clear()
+    c.dropping = none
+    c.in_fn = false
+    c.constant = false
+    c.first = none
+    c.note = ""
+    c.depth = 0
+}
+
+fn save(c: check_ctx.Ctx) -> Env {
+    return Env(mod: c.mod, sub: c.sub.copy(), flow: c.flow.copy(), loops: c.loops.copy(), task: c.task.copy(),
+        outer: c.outer.copy(), dropping: c.dropping, in_fn: c.in_fn, constant: c.constant, first: c.first,
+        note: c.note.copy(), depth: c.depth)
+}
+
+fn restore(mut c: check_ctx.Ctx, env: Env) {
+    c.mod = env.mod
+    c.sub = env.sub.copy()
+    c.flow = env.flow.copy()
+    c.loops = env.loops.copy()
+    c.task = env.task.copy()
+    c.outer = env.outer.copy()
+    c.dropping = env.dropping
+    c.in_fn = env.in_fn
+    c.constant = env.constant
+    c.first = env.first
+    c.note = env.note.copy()
+    c.depth = env.depth
+}
+
+fn reset_function(mut c: check_ctx.Ctx) {
+    c.f = check_ctx.empty_fn()
+    c.locals.clear()
+    c.values = check_ctx.Values()
+    c.parts.clear()
+}
+
+fn body(mut c: check_ctx.Ctx, at: ast.Pos, name: Str, code: ast.Body) ! errors.Error {
+    match code {
+        .Block(stmts) => { c.f.body = try check_body.block(mut c, stmts) }
+        .Short(value) => {
+            let s = ast.Stmt(at: check_ctx.pos(c, value), kind: .Return(value))
+            c.f.body = try check_body.block(mut c, [take s])
+        }
+    }
+    if c.flow.alive and c.f.ret != c.unit {
+        fail check_ctx.oops(c, at, "`{name}` can end without returning {check_types.quoted(c, c.f.ret)}.",
+            "Add a `return` on every path through the function.")
+    }
+    check_flow.finish(mut c)
+}
+
+fn check_function(mut c: check_ctx.Ctx, d: Int, id: Int) ! errors.Error {
+    c.in_fn = true
+    c.f.at = c.fns[id].at
+    c.f.name = c.fns[id].name.copy()
+    c.f.ret = c.fns[id].ret
+    c.f.err = c.fns[id].err
+    let offset = if c.decls[d].receiver != none { 1 } else { 0 }
+    let params = c.fns[id].locals.copy()
+    for i, l in params {
+        let at = if i < offset { c.decls[d].at } else { c.decls[d].params[i - offset].at }
+        try parameter(mut c, at, l.name, l.mode, l.type)
+    }
+    if offset == 1 and c.decls[d].name == "drop" { c.dropping = core.Var(id: 0) }
+    let at = c.decls[d].at
+    let name = c.decls[d].name.copy()
+    let code = c.decls[d].code.copy()
+    body(mut c, at, name, code) else (e) {
+        if c.note != "" { fail errors.oops(e.file, e.at, e.message, "{e.fix} {c.note}") }
+        fail e.copy()
+    }
+    c.fns[id] = c.f.copy()
+}
+
+fn lambda_body(mut c: check_ctx.Ctx, at: ast.Pos, names: List[Str], value: ast.Expr, t: types.Ty) ! errors.Error {
+    let shape = c.types.shapes[t.id].copy()
+    match shape {
+        .Fn(params, ret, err) => {
+            if params.len() == names.len() {
+                c.in_fn = true
+                c.f.at = core.At(file: c.mod, line: at.line)
+                c.f.name = "lambda"
+                c.f.ret = ret
+                c.f.err = err
+                for i, p in params { try parameter(mut c, at, names[i], mode(p.pass), p.type) }
+                try body(mut c, at, "lambda", ast.Body.Short(value))
+                return
+            }
+        }
+        _ => {}
+    }
+    fail check_ctx.oops(c, at, "This function needs a matching function type.",
+        "Give it a `fn(...) -> ...` type with one entry per parameter.")
+}
+
+pub fn lambda(mut c: check_ctx.Ctx, a: ast.Expr, want: types.Ty?) -> check_ctx.Info ! errors.Error {
+    let at = check_ctx.pos(c, a)
+    let t = want else c.unit
+    // A field default can introduce the same function in several callers.
+    let key = "{c.mod}.{a.id}.{t.id}" + check_types.type_args(c, c.sub.values(), false)
+    let cached = c.lambdas.get(key)
+    if let id = cached { return check_flow.expr(mut c, at, .FnRef(id), t) }
+    let env = save(c)
+    let f = c.f.copy()
+    let locals = c.locals.copy()
+    let values = c.values.copy()
+    let parts = c.parts.copy()
+    context(mut c, env.mod, env.sub.copy())
+    reset_function(mut c)
+    c.outer = env.flow.vars.copy()
+    c.depth = env.depth
+    let kind = c.modules[c.mod].tree.exprs[a.id].kind.copy()
+    match kind {
+        .Lambda(names, value) => try lambda_body(mut c, at, names, value, t)
+        _ => trap("expected a lambda")
+    }
+    let id = c.fns.len()
+    c.fns.push(c.f.copy())
+    c.lambdas[take key] = id
+    restore(mut c, env)
+    c.f = take f
+    c.locals = take locals
+    c.values = take values
+    c.parts = take parts
+    return check_flow.expr(mut c, at, .FnRef(id), t)
+}
+
+pub fn initializer(mut c: check_ctx.Ctx, t: types.Ty, i: Int) -> check_ctx.Info ! errors.Error {
+    let key = check_ctx.DefaultKey(type: t, field: i)
+    if let x = c.values.defaults.get(key) { return x }
+    let d = c.info[t.id].d
+    let a = c.decls[d].fields[i].value else trap("missing default")
+    let env = save(c)
+    let mod = c.decls[d].mod
+    let sub = c.info[t.id].sub.copy()
+    context(mut c, mod, take sub)
+    let at = check_ctx.pos(c, a)
+    if c.info[t.id].busy.has(i) {
+        fail check_ctx.oops(c, at, "The default for `{c.decls[d].fields[i].name}` needs itself.",
+            "Use a default that can finish without making itself.")
+    }
+    c.info[t.id].busy[i] = true
+    let want = match c.types.shapes[t.id] {
+        .Struct(made) => c.types.structs[made].fields[i].type
+        _ => trap("expected a struct")
+    }
+    let x = try check_expr.check_expr(mut c, a, want, check_ctx.Options())
+    let value = try check_flow.own(mut c, at, x, false)
+    _ = c.info[t.id].busy.remove(i)
+    c.values.defaults[key] = value
+    restore(mut c, env)
+    return value
+}
+
+fn constant_value(c: check_ctx.Ctx, e: core.Expr) -> Bool {
+    match c.f.exprs[e.id].kind {
+        .Unit | .Int(_) | .Float(_) | .Bool(_) | .Str(_) | .None => return true
+        .Un(_, of) => return constant_value(c, of)
+        .Some(of) => return constant_value(c, of)
+        .Bin(_, l, r) => return constant_value(c, l) and constant_value(c, r)
+        .And(l, r) => return constant_value(c, l) and constant_value(c, r)
+        .Or(l, r) => return constant_value(c, l) and constant_value(c, r)
+        .Make(fields) => return fixed(c, fields)
+        .Variant(_, fields) => return fixed(c, fields)
+        .List(items) => return fixed(c, items)
+        .MapLit(items) => {
+            for pair in items {
+                if not constant_value(c, pair.key) or not constant_value(c, pair.value) { return false }
+            }
+            return true
+        }
+        .Do(stmts, _) => {
+            // Named fields written out of order introduce one temporary each.
+            for i, s in stmts {
+                match s.kind {
+                    .Let(_, value) => {
+                        if not constant_value(c, value) { return false }
+                    }
+                    .Set(_, value) => {
+                        if i + 1 != stmts.len() { return false }
+                        match c.f.exprs[value.id].kind {
+                            .Make(_) => return true
+                            _ => return false
+                        }
+                    }
+                    _ => return false
+                }
+            }
+            return false
+        }
+        _ => return false
+    }
+}
+
+fn fixed(c: check_ctx.Ctx, items: List[core.Expr]) -> Bool {
+    for e in items {
+        if not constant_value(c, e) { return false }
+    }
+    return true
+}
+
+fn constant_data(mut c: check_ctx.Ctx, d: Int, at: ast.Pos) -> check_ctx.Info ! errors.Error {
+    if let x = c.values.constants.get(d) { return x }
+    if c.decls[d].busy {
+        fail check_ctx.oops(c, at, "The constant `{c.decls[d].name}` needs itself.", "Break the cycle between these constants.")
+    }
+    c.decls[d].busy = true
+    let env = save(c)
+    let mod = c.decls[d].mod
+    context(mut c, mod, ([:]))
+    c.constant = true
+    let a = c.decls[d].value else trap("missing constant")
+    let pos = check_ctx.pos(c, a)
+    let declared = c.decls[d].ret.copy()
+    var want: types.Ty? = none
+    if let type = declared { want = try check_types.resolve(mut c, type) }
+    let x = try check_expr.check_expr(mut c, a, want, check_ctx.Options())
+    let value = try check_flow.own(mut c, pos, x, false)
+    if not constant_value(c, value.e) {
+        fail check_ctx.oops(c, pos, "The constant `{c.decls[d].name}` needs a fixed value.",
+            "Use literals, operators or other constants, without function calls.")
+    }
+    c.decls[d].busy = false
+    restore(mut c, env)
+    c.values.constants[d] = value
+    return value
+}
+
+pub fn constant(mut c: check_ctx.Ctx, d: Int, at: ast.Pos) -> check_ctx.Info ! errors.Error {
+    let value = try constant_data(mut c, d, at)
+    if c.constant { return value }
+    // Only a use outside another constant is a view.
+    let copy = c.f.exprs[value.e.id].copy()
+    let x = check_ctx.Info(e: core.Expr(id: c.f.exprs.len()), t: value.t)
+    c.f.exprs.push(take copy)
+    return check_flow.constant_view(mut c, x)
+}
+
+fn declare(mut c: check_ctx.Ctx, d: Int, root: Bool) ! errors.Error {
+    let at = c.decls[d].at
+    let main = root and c.decls[d].kind == check_ctx.Kind.Fn and c.decls[d].name == "main"
+    if main and (not c.decls[d].params.is_empty() or not c.decls[d].generics.is_empty()) {
+        fail check_ctx.oops(c, at, "`main` cannot have parameters or type arguments.", "Use `args()` to read command line arguments.")
+    }
+    if not c.decls[d].generics.is_empty() { return }
+    let kind = c.decls[d].kind
+    match kind {
+        .Struct | .Enum => { _ = try check_types.instance(mut c, d, [], at) }
+        .Const => c.jobs.push(.Constant(d))
+        _ => {
+            let id = try signature(mut c, d, none, [], at)
+            if main { c.main = id }
+        }
+    }
+}
+
+fn job(mut c: check_ctx.Ctx, work: check_ctx.Job) ! errors.Error {
+    reset_function(mut c)
+    match work {
+        .Body(d, id, sub, first, note, depth) => {
+            let mod = c.decls[d].mod
+            context(mut c, mod, sub.copy())
+            c.first = first
+            c.note = note.copy()
+            c.depth = depth
+            try check_function(mut c, d, id)
+        }
+        .Default(t, i) => { _ = try initializer(mut c, t, i) }
+        .Constant(d) => {
+            let at = c.decls[d].at
+            _ = try constant(mut c, d, at)
+        }
+    }
+}
+
+pub fn check(entry: Str, test: Bool) -> core.Core ! errors.Error {
+    var c = check_ctx.Ctx()
+    check_types.init(mut c)
+    let root = try visit(mut c, entry, none)
+    let count = c.modules.len()
+    for mod in 0..count {
+        context(mut c, mod, ([:]))
+        let items = c.modules[mod].items.values()
+        for d in items { try declare(mut c, d, mod == root) }
+        let tests = c.modules[mod].tests.copy()
+        for d in tests {
+            let at = c.decls[d].at
+            let id = try signature(mut c, d, none, [], at)
+            if test and mod == root {
+                c.tests.push(core.Test(name: c.decls[d].name.copy(), fn_id: id))
+            }
+        }
+    }
+    var i = 0
+    while i < c.jobs.len() {
+        let work = c.jobs[i].copy()
+        try job(mut c, work)
+        i += 1
+    }
+    let order = try check_types.layout(mut c)
+    try check_types.check_maps(c)
+    if let problem = c.unused.first() { fail problem.copy() }
+    for mod, m in c.modules {
+        for name, imported in m.uses {
+            if not imported.used {
+                fail errors.oops(c.files[mod], imported.at, "The module `{name}` isn't used.", "Use one of its public items or remove this `use`.")
+            }
+        }
+    }
+    return core.Core(types: c.types.copy(), order: take order, externs: c.externs.copy(), tests: c.tests.copy(),
+        main: c.main, uses_threads: c.uses_threads, files: c.files.copy(), fns: take c.fns)
+}

@@ -1,0 +1,564 @@
+use core
+use types
+use emit_ctx
+use emit_types
+use emit_stmt
+use emit_built
+
+pub enum Ref {
+    Value
+    Ref
+    Mut
+}
+
+pub fn type_of(o: emit_ctx.Out, e: core.Expr) -> types.Ty = o.core.fns[o.current].exprs[e.id].type
+
+pub struct Number {
+    int: Bool
+    bits: Int
+    signed: Bool
+}
+
+pub fn number(o: emit_ctx.Out, t: types.Ty) -> Number {
+    match o.core.types.shapes[t.id] {
+        .Num(_, int, bits, signed) => return Number(int: int, bits: bits, signed: signed)
+        _ => trap("expected a number")
+    }
+}
+
+pub fn field_at(o: emit_ctx.Out, t: types.Ty, i: Int) -> types.FieldTy {
+    match o.core.types.shapes[t.id] {
+        .Struct(id) => return o.core.types.structs[id].fields[i].copy()
+        _ => trap("expected a struct")
+    }
+}
+
+pub fn math(mut o: emit_ctx.Out, t: types.Ty, op: Str, a: Str, b: Str, loc: Str) -> Str {
+    let c = emit_ctx.ct(mut o, t)
+    if o.core.types.shapes[t.id] == types.Shape.Str { return "m_cat({a}, {b}, {loc})" }
+    let n = number(o, t)
+    if not n.int {
+        if op == "%" {
+            let suffix = if n.bits == 32 { "f" } else { "" }
+            return "fmod{suffix}({a}, {b})"
+        }
+        return "(({c})({a} {op} {b}))"
+    }
+    let checked = match op {
+        "+" => "add"
+        "-" => "sub"
+        "*" => "mul"
+        _ => ""
+    }
+    if not checked.is_empty() {
+        let x = emit_ctx.tmp(mut o)
+        emit_ctx.line(mut o, "{c} {x};")
+        emit_ctx.line(mut o, "if (M_RARE(__builtin_{checked}_overflow({a}, {b}, &{x}))) m_overflow({loc});")
+        return x
+    }
+    if op == "/" or op == "%" {
+        emit_ctx.line(mut o, "if (M_RARE(!{b})) M_TRAP(\"division by zero\", {loc});")
+        if n.signed {
+            emit_ctx.line(mut o, "if (M_RARE({b} == -1 && {a} == INT{n.bits}_MIN)) m_overflow({loc});")
+        }
+    }
+    if op == "<<" or op == ">>" {
+        emit_ctx.line(mut o, "if (M_RARE((uint64_t){b} >= {n.bits})) M_TRAP(\"shift out of range\", {loc});")
+        if op == "<<" { return "(({c})((uint64_t){a} << {b}))" }
+    }
+    if op.len() == 2 and op.ends_with("%") {
+        return "(({c})((uint64_t){a} {op[..1]} (uint64_t){b}))"
+    }
+    return "(({c})({a} {op} {b}))"
+}
+
+fn convert(mut o: emit_ctx.Out, t: types.Ty, of: core.Expr, wrap: Bool, loc: Str) -> Str {
+    let v = expr(mut o, of, .Value)
+    let a = v.x.copy()
+    let c = emit_ctx.ct(mut o, t)
+    let dest = number(o, t)
+    let src = number(o, v.t)
+    if dest.int and src.int and not wrap {
+        let x = emit_ctx.tmp(mut o)
+        emit_ctx.line(mut o, "{c} {x};")
+        emit_ctx.line(mut o, "if (M_RARE(__builtin_add_overflow({a}, 0, &{x}))) M_TRAP(\"conversion out of range\", {loc});")
+        return x
+    }
+    if dest.int and not src.int {
+        let x = emit_ctx.declare(mut o, "double", "trunc((double){a})")
+        let bits = if dest.signed { dest.bits - 1 } else { dest.bits }
+        let low = if dest.signed { "-0x1p{bits}" } else { "0" }
+        emit_ctx.line(mut o, "if (M_RARE(!({x} >= {low} && {x} < 0x1p{bits}))) M_TRAP(\"conversion out of range\", {loc});")
+        return "({c}){x}"
+    }
+    if not dest.int and dest.bits == 32 and not src.int and src.bits == 64 {
+        emit_ctx.line(mut o, "if (M_RARE(isfinite({a}) && fabs({a}) > FLT_MAX)) M_TRAP(\"conversion out of range\", {loc});")
+    }
+    return "({c}){a}"
+}
+
+fn move(mut o: emit_ctx.Out, t: types.Ty, of: core.Expr) -> emit_ctx.Value {
+    let x = place(mut o, of, false)
+    let v = emit_ctx.fresh(mut o, t, x)
+    var part = of
+    while true {
+        match o.core.fns[o.current].exprs[part.id].kind.copy() {
+            .Field(parent, index) => {
+                let obj = place(mut o, parent, false)
+                let ty = type_of(o, parent)
+                let id = match o.core.types.shapes[ty.id] {
+                    .Struct(id) => id
+                    _ => trap("expected a struct")
+                }
+                for i, f in o.core.types.structs[id].fields.copy() {
+                    emit_types.take_field(mut o, obj, f, i, i == index)
+                }
+                part = parent
+            }
+            .Local(l) => {
+                if let owner = emit_ctx.local_owner(mut o, l) {
+                    if not owner.flag.is_empty() { emit_ctx.line(mut o, "{owner.flag} = false;") }
+                }
+                break
+            }
+            _ => trap("expected a local or field")
+        }
+    }
+    return v
+}
+
+pub fn place(mut o: emit_ctx.Out, e: core.Expr, writing: Bool) -> Str {
+    let loc = emit_ctx.at(o, o.core.fns[o.current].exprs[e.id].at)
+    match o.core.fns[o.current].exprs[e.id].kind.copy() {
+        .Local(l) => return emit_ctx.local_value(mut o, l)
+        .Field(of, i) => {
+            let a = expr(mut o, of, .Ref)
+            let f = field_at(o, a.t, i)
+            if not writing or not emit_ctx.optional_box(o, f) { return emit_ctx.access(mut o, a.x, f, i) }
+            let p = emit_ctx.field(a.x, f, i)
+            emit_ctx.open(mut o, "if (!{p})")
+            emit_ctx.line(mut o, "{p} = m_alloc(NULL, 1, sizeof *{p}, {loc});")
+            let c = emit_ctx.ct(mut o, f.type)
+            emit_ctx.line(mut o, "*{p} = ({c}){{0}};")
+            emit_ctx.close(mut o)
+            return "(*{p})"
+        }
+        .Index(of, at) => {
+            let a = expr(mut o, of, .Ref)
+            let i = expr(mut o, at, .Value)
+            match o.core.types.shapes[a.t.id].copy() {
+                .Map(_, _) => {
+                    let j = emit_types.find_map(mut o, a.t, a.x, i.x)
+                    emit_ctx.line(mut o, "if (M_RARE({j} < 0)) M_TRAP(\"missing map key\", {loc});")
+                    return "({a.x}).ptr[{j}].val"
+                }
+                _ => {
+                    let j = index(mut o, a.t, a.x, i.x, loc)
+                    return "({a.x}).ptr[{j}]"
+                }
+            }
+        }
+        _ => trap("expected a place")
+    }
+}
+
+pub fn index(mut o: emit_ctx.Out, t: types.Ty, x: Str, i: Str, loc: Str) -> Str {
+    let what = if o.core.types.shapes[t.id] == types.Shape.Str { "a string" } else { "a list" }
+    return emit_ctx.declare(mut o, "int64_t", "m_index({i}, ({x}).len, \"{what}\", {loc})")
+}
+
+fn call(mut o: emit_ctx.Out, e: core.Expr, view: Bool) -> emit_ctx.Value {
+    let mark = o.owners.len()
+    let n = o.core.fns[o.current].exprs[e.id].copy()
+    let loc = emit_ctx.at(o, n.at)
+    var target = ""
+    var values: List[emit_ctx.Value] = []
+    match n.kind {
+        .Call(id, args) => {
+            target = o.functions[id].copy()
+            arguments(mut o, args, mut values)
+        }
+        .CallPtr(of, args) => {
+            target = expr(mut o, of, .Value).x.copy()
+            arguments(mut o, args, mut values)
+        }
+        .Built(_, args, _) => arguments(mut o, args, mut values)
+        .Extern(_, args) => arguments(mut o, args, mut values)
+        _ => trap("expected a call")
+    }
+    let init = match n.kind {
+        .Built(name, _, _) => emit_built.builtin(mut o, name, n.type, values, loc)
+        .Extern(name, _) => emit_built.external(mut o, name, n.type, values, loc)
+        .Call(_, args) => invoke(mut o, target, args, values)
+        .CallPtr(_, args) => invoke(mut o, target, args, values)
+        _ => trap("expected a call")
+    }
+    let c = emit_ctx.ct(mut o, n.type)
+    let x = emit_ctx.declare(mut o, c, init)
+    if view { return emit_ctx.Value(t: n.type, x: take x) }
+    emit_ctx.end(mut o, mark)
+    return emit_ctx.track(mut o, n.type, x, "", "")
+}
+
+fn arguments(mut o: emit_ctx.Out, args: List[core.Arg], mut values: List[emit_ctx.Value]) {
+    for a in args {
+        let ref = if a.pass == types.Pass.Mut { Ref.Mut } else { Ref.Value }
+        values.push(expr(mut o, a.value, ref))
+    }
+}
+
+// An argument still belongs to the caller if a later one leaves early.
+fn invoke(mut o: emit_ctx.Out, target: Str, args: List[core.Arg], values: List[emit_ctx.Value]) -> Str {
+    var parts: List[Str] = []
+    for i, v in values {
+        if args[i].pass == types.Pass.Mut {
+            parts.push("&{v.x}")
+        } else {
+            if args[i].pass == types.Pass.Take { _ = emit_ctx.give(mut o, v) }
+            parts.push(emit_ctx.read_arg(o, v.t, v.x))
+        }
+    }
+    return "{target}({parts.join(", ")})"
+}
+
+fn flag_of(o: emit_ctx.Out, v: emit_ctx.Value) -> Str {
+    let i = v.owner else return ""
+    return o.owners[i].flag.copy()
+}
+
+fn set_flag(mut o: emit_ctx.Out, flag: Str, v: emit_ctx.Value) {
+    if flag.is_empty() or v.owner == none { return }
+    let source = flag_of(o, v)
+    let live = if source.is_empty() { "true" } else { source.copy() }
+    emit_ctx.line(mut o, "{flag} = {live};")
+}
+
+// A view chosen by the fallback can outlive the block that made its parent.
+fn keep_parents(mut o: emit_ctx.Out, mark: Int, mut keep: List[emit_ctx.Owner]) {
+    for i in mark..o.owners.len() {
+        if not o.owners[i].active { continue }
+        let x = emit_ctx.tmp(mut o)
+        let live = emit_ctx.tmp(mut o)
+        let owner = o.owners[i].copy()
+        let flag = if owner.flag.is_empty() { "true" } else { owner.flag.copy() }
+        emit_ctx.line(mut o, "{x} = {owner.x}; {live} = {flag};")
+        keep.push(emit_ctx.Owner(t: owner.t, x: take x, flag: take live, local: owner.local.copy()))
+        o.owners[i].active = false
+    }
+}
+
+fn error_type(o: emit_ctx.Out, t: types.Ty) -> types.Ty? {
+    match o.core.types.shapes[t.id] {
+        .Res(_, err) => return err
+        _ => return none
+    }
+}
+
+fn unwrap(mut o: emit_ctx.Out, t: types.Ty, of: core.Expr, trying: Bool,
+    err: core.Var?, body: List[core.Stmt], value: core.Expr?) -> emit_ctx.Value {
+    let v = expr(mut o, of, .Value)
+    let x = "({v.x})"
+    let error = error_type(o, v.t)
+    if trying {
+        emit_ctx.open(mut o, "if ({x}.failed)")
+        let ty = error else trap("expected a failing call")
+        let c = emit_ctx.ct(mut o, ty)
+        let failure = emit_ctx.declare(mut o, c, "{x}.error")
+        emit_ctx.finish(mut o, failure, true, v.owner)
+        emit_ctx.close(mut o)
+        _ = emit_ctx.give(mut o, v)
+        return emit_ctx.fresh(mut o, t, "{x}.value")
+    }
+    let ok = if error != none { "!{x}.failed" } else { "{x}.some" }
+    let c = emit_ctx.ct(mut o, t)
+    let r = emit_ctx.declare(mut o, c, "{{0}}")
+    let flag = if emit_ctx.plain(o, t) { "" } else { emit_ctx.declare(mut o, "bool", "false") }
+    let before = o.lines.len()
+    var keep: List[emit_ctx.Owner] = []
+    emit_ctx.open(mut o, "if ({ok})")
+    emit_ctx.line(mut o, "{r} = {x}.value;")
+    set_flag(mut o, flag, v)
+    emit_ctx.close(mut o)
+    _ = emit_ctx.give(mut o, v)
+    emit_ctx.open(mut o, "else")
+    let mark = o.owners.len()
+    var owned = false
+    if let l = err {
+        emit_ctx.bind(mut o, l, "{x}.error")
+        owned = o.core.fns[o.current].locals[l.id].mode == core.Mode.Own
+    }
+    if let ty = error {
+        if not owned { _ = emit_ctx.track(mut o, ty, "{x}.error", "", "") }
+    }
+    emit_stmt.statements(mut o, body)
+    if let alt = value {
+        let start = o.owners.len()
+        let b = expr(mut o, alt, .Value)
+        let init = emit_ctx.give(mut o, b)
+        emit_ctx.line(mut o, "{r} = {init};")
+        set_flag(mut o, flag, b)
+        if not flag.is_empty() { keep_parents(mut o, start, mut keep) }
+    }
+    emit_ctx.end(mut o, mark)
+    emit_ctx.close(mut o)
+    for parent in keep {
+        let type = emit_ctx.ct(mut o, parent.t)
+        let pad = "    ".repeat(o.indent)
+        o.lines.insert(before, "{pad}{type} {parent.x} = {{0}}; bool {parent.flag} = false;")
+        o.owners.push(parent.copy())
+    }
+    return emit_ctx.track(mut o, t, r, flag, "")
+}
+
+fn unsigned(digits: Str) -> Str {
+    if not digits.starts_with("-") { return digits.copy() }
+    var n: U64 = 0
+    for b in digits[1..] { n = n * 10 + U64(b - '0') }
+    return "{0 -% n}"
+}
+
+// A subnormal is an integer times 2^-1074. Get its exact digits before
+// rounding, since the runtime's 15-digit text can already be rounded.
+fn subnormal(v: Float) -> Str {
+    let sign = if v < 0.0 { "-" } else { "" }
+    let units = Int(abs(v) / 5e-324)
+    let base = 1000000000
+    var chunks = [units % base, units / base]
+    // 5^1074 = (5^13)^82 * 5^8. Each product fits in Int.
+    for i in 0..83 {
+        let factor = if i == 82 { 390625 } else { 1220703125 }
+        var carry = 0
+        for mut x in chunks {
+            let product = x * factor + carry
+            x = product % base
+            carry = product / base
+        }
+        while carry > 0 {
+            chunks.push(carry % base)
+            carry /= base
+        }
+    }
+    let last = chunks.len() - 1
+    let first = "{chunks[last]}"
+    let exp = last * 9 + first.len() - 1 - 1074
+    var digits = first.copy()
+    for i in 1..=2 {
+        let part = "{chunks[last - i]}"
+        digits += "0".repeat(9 - part.len()) + part
+    }
+    for n in 1..=17 {
+        let a = digits[..n].to_int() else trap("expected digits")
+        let rounded = if digits[n] >= '5' { a + 1 } else { a }
+        if "{rounded}e{exp - n + 1}".to_float() != abs(v) { continue }
+        let best = "{rounded}"
+        if best.len() > n { return "{sign}1e{exp + 1}" }
+        if n == 1 { return "{sign}{best}e{exp}" }
+        return "{sign}{best[..1]}.{best[1..]}e{exp}"
+    }
+    trap("cannot write float")
+}
+
+// Use the same cutoffs and exponent spelling as the bootstrap.
+fn float_literal(v: Float) -> Str {
+    let raw = "{v}"
+    match raw {
+        "nan" => return "NAN"
+        "inf" => return "INFINITY"
+        "-inf" => return "-INFINITY"
+        _ => {}
+    }
+    let i = raw.find("e") else return raw
+    let sign = if v < 0.0 { "-" } else { "" }
+    let exp = raw[i + 1..].to_int() else trap("expected a decimal exponent")
+    if exp <= -309 { return subnormal(v) }
+    let digits = raw[sign.len()..i].replace(".", "")
+    if exp < -6 or exp >= 21 {
+        let plus = if exp >= 0 { "+" } else { "" }
+        return "{raw[..i]}e{plus}{exp}"
+    }
+    if exp < 0 { return "{sign}0.{"0".repeat(-exp - 1)}{digits}" }
+    if exp + 1 >= digits.len() {
+        return "{sign}{digits}{"0".repeat(exp + 1 - digits.len())}.0"
+    }
+    return "{sign}{digits[..exp + 1]}.{digits[exp + 1..]}"
+}
+
+fn bound(mut o: emit_ctx.Out, e: core.Expr, fallback: Str) -> Str {
+    if e.id < 0 { return fallback.copy() }
+    return expr(mut o, e, .Value).x.copy()
+}
+
+fn short_circuit(mut o: emit_ctx.Out, t: types.Ty, left: core.Expr, right: core.Expr, prefix: Str) -> emit_ctx.Value {
+    let a = expr(mut o, left, .Value)
+    let x = emit_ctx.declare(mut o, "bool", a.x)
+    emit_ctx.open(mut o, "if ({prefix}{x})")
+    let mark = o.owners.len()
+    let b = expr(mut o, right, .Value)
+    emit_ctx.line(mut o, "{x} = {b.x};")
+    emit_ctx.end(mut o, mark)
+    emit_ctx.close(mut o)
+    return emit_ctx.Value(t: t, x: take x)
+}
+
+fn fields(o: emit_ctx.Out, t: types.Ty, variant: Int?) -> List[types.FieldTy] {
+    match o.core.types.shapes[t.id] {
+        .Struct(id) => return o.core.types.structs[id].fields.copy()
+        .Enum(id) => {
+            let i = variant else trap("expected a variant")
+            return o.core.types.enums[id].variants[i].fields.copy()
+        }
+        _ => trap("expected a struct or enum")
+    }
+}
+
+fn make(mut o: emit_ctx.Out, t: types.Ty, variant: Int?, items: List[core.Expr], loc: Str) -> emit_ctx.Value {
+    var values: List[emit_ctx.Value] = []
+    for item in items { values.push(expr(mut o, item, .Value)) }
+    let r = emit_ctx.fresh(mut o, t, "{{0}}")
+    var obj = r.x.copy()
+    if let i = variant {
+        emit_ctx.line(mut o, "{r.x}.tag = {i};")
+        obj = emit_ctx.tag(r.x, i)
+    }
+    for i, f in fields(o, t, variant) {
+        let value = emit_ctx.give(mut o, values[i])
+        emit_types.store_field(mut o, obj, f, i, value, loc)
+    }
+    return r
+}
+
+fn text(mut o: emit_ctx.Out, t: types.Ty, parts: List[core.Part], loc: Str) -> emit_ctx.Value {
+    let r = emit_ctx.fresh(mut o, t, "{{0}}")
+    for part in parts {
+        match part {
+            .Text(s) => emit_ctx.line(mut o, "m_append(&{r.x}, {emit_ctx.str(s)}, {loc});")
+            .Value(e) => {
+                let mark = o.owners.len()
+                let v = expr(mut o, e, .Value)
+                emit_types.show(mut o, v.t, v.x, "&{r.x}", loc)
+                emit_ctx.end(mut o, mark)
+            }
+        }
+    }
+    return r
+}
+
+pub fn expr(mut o: emit_ctx.Out, e: core.Expr, ref: Ref) -> emit_ctx.Value {
+    let t = type_of(o, e)
+    let loc = emit_ctx.at(o, o.core.fns[o.current].exprs[e.id].at)
+    match o.core.fns[o.current].exprs[e.id].kind.copy() {
+        .Unit | .None => return emit_ctx.fresh(mut o, t, "{{0}}")
+        .Str(s) => return emit_ctx.fresh(mut o, t, emit_ctx.str(s))
+        .Bool(b) => return emit_ctx.fresh(mut o, t, "{b}")
+        .Int(digits) => {
+            let c = emit_ctx.ct(mut o, t)
+            return emit_ctx.fresh(mut o, t, "({c})UINT64_C({unsigned(digits)})")
+        }
+        .Float(v) => return emit_ctx.fresh(mut o, t, float_literal(v))
+        .Local(_) | .Field(_, _) | .Index(_, _) => {
+            let x = place(mut o, e, ref == Ref.Mut)
+            if ref != Ref.Value or not emit_ctx.plain(o, t) { return emit_ctx.Value(t: t, x: take x) }
+            return emit_ctx.fresh(mut o, t, x)
+        }
+        .Slice(of, from, to) => {
+            let a = expr(mut o, of, .Ref)
+            let len = "({a.x}).len"
+            let lo = bound(mut o, from, "0")
+            let hi = bound(mut o, to, len)
+            emit_ctx.line(mut o, "m_slice({lo}, {hi}, {len}, {loc});")
+            let c = emit_ctx.ct(mut o, t)
+            let x = emit_ctx.declare(mut o, c, "{{({lo}) ? ({a.x}).ptr + {lo} : ({a.x}).ptr, {hi}-{lo}, 0}}")
+            return emit_ctx.Value(t: t, x: take x)
+        }
+        .View(of) => return call(mut o, of, true)
+        .Copy(of) => {
+            let a = expr(mut o, of, .Value)
+            let x = emit_types.copy(mut o, t, a.x, loc)
+            return emit_ctx.fresh(mut o, t, x)
+        }
+        .Move(of) => return move(mut o, t, of)
+        .Conv(of, wrap) => {
+            let x = convert(mut o, t, of, wrap, loc)
+            return emit_ctx.fresh(mut o, t, x)
+        }
+        .And(l, r) => return short_circuit(mut o, t, l, r, "")
+        .Or(l, r) => return short_circuit(mut o, t, l, r, "!")
+        .Un(op, of) => {
+            let a = expr(mut o, of, .Value)
+            if op == "-" and number(o, t).int {
+                let x = math(mut o, t, "-", "0", a.x, loc)
+                return emit_ctx.fresh(mut o, t, x)
+            }
+            let c = emit_ctx.ct(mut o, t)
+            let symbol = if op == "not" { "!" } else { op.copy() }
+            return emit_ctx.fresh(mut o, t, "({c})({symbol}{a.x})")
+        }
+        .Bin(op, l, r) => {
+            let a = expr(mut o, l, .Value)
+            let b = expr(mut o, r, .Value)
+            let x = if t == emit_ctx.ty(o, "Bool") {
+                emit_types.compare(mut o, a.t, a.x, op, b.x)
+            } else {
+                math(mut o, t, op, a.x, b.x, loc)
+            }
+            return emit_ctx.fresh(mut o, t, x)
+        }
+        .Call(_, _) | .CallPtr(_, _) | .Built(_, _, _) | .Extern(_, _) => return call(mut o, e, false)
+        .FnRef(id) => {
+            let name = o.functions[id].copy()
+            return emit_ctx.fresh(mut o, t, name)
+        }
+        .Some(of) => {
+            let v = expr(mut o, of, .Value)
+            let c = emit_ctx.ct(mut o, t)
+            let value = emit_ctx.give(mut o, v)
+            let x = emit_ctx.declare(mut o, c, "{{true, {value}}}")
+            if not emit_ctx.plain(o, t) and v.owner == none { return emit_ctx.Value(t: t, x: take x) }
+            let flag = flag_of(o, v)
+            return emit_ctx.track(mut o, t, x, flag, "")
+        }
+        .Make(items) => return make(mut o, t, none, items, loc)
+        .Variant(i, items) => return make(mut o, t, i, items, loc)
+        .List(items) => {
+            let r = emit_ctx.fresh(mut o, t, "{{0}}")
+            emit_types.reserve_list(mut o, t, r.x, "{items.len()}", loc)
+            for item in items {
+                let v = expr(mut o, item, .Value)
+                let init = emit_ctx.give(mut o, v)
+                emit_ctx.line(mut o, "{r.x}.ptr[{r.x}.len++] = {init};")
+            }
+            return r
+        }
+        .MapLit(items) => {
+            let r = emit_ctx.fresh(mut o, t, "{{0}}")
+            for item in items {
+                let k = expr(mut o, item.key, .Value)
+                let v = expr(mut o, item.value, .Value)
+                let put = emit_types.put(mut o, t)
+                let key = emit_ctx.give(mut o, k)
+                let value = emit_ctx.give(mut o, v)
+                emit_ctx.line(mut o, "{put}(&{r.x}, {key}, {value}, {loc});")
+            }
+            return r
+        }
+        .Try(of) => return unwrap(mut o, t, of, true, none, [], none)
+        .Else(of, err, body, value) => return unwrap(mut o, t, of, false, err, body, value)
+        .Do(body, l) => {
+            let x = emit_ctx.name(mut o, l)
+            let c = emit_ctx.ct(mut o, t)
+            let r = emit_ctx.declare(mut o, c, "{{0}}")
+            emit_ctx.open(mut o, "")
+            let mark = o.owners.len()
+            emit_ctx.line(mut o, "{c} {x} = {{0}};")
+            emit_ctx.own(mut o, l, false)
+            let start = o.owners.len()
+            emit_stmt.statements(mut o, body)
+            emit_ctx.end(mut o, start)
+            emit_ctx.line(mut o, "{r} = {x};")
+            while o.owners.len() > mark { _ = o.owners.pop() }
+            emit_ctx.close(mut o)
+            return emit_ctx.track(mut o, t, r, "", "")
+        }
+        .Text(parts) => return text(mut o, t, parts, loc)
+    }
+}

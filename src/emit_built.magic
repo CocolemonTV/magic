@@ -1,0 +1,309 @@
+use types
+use emit_ctx
+use emit_types
+use emit_expr
+
+fn arg(values: List[emit_ctx.Value], i: Int) -> Str {
+    if let v = values.get(i) { return v.x.copy() }
+    return ""
+}
+
+fn zero(mut o: emit_ctx.Out, t: types.Ty) -> Str {
+    let c = emit_ctx.ct(mut o, t)
+    return emit_ctx.declare(mut o, c, "{{0}}")
+}
+
+fn option(mut o: emit_ctx.Out, t: types.Ty, cond: Str, value: Str) -> Str {
+    let r = zero(mut o, t)
+    emit_ctx.open(mut o, "if ({cond})")
+    emit_ctx.line(mut o, "{r}.some = true; {r}.value = {value};")
+    emit_ctx.close(mut o)
+    return r
+}
+
+fn element(o: emit_ctx.Out, t: types.Ty) -> types.Ty {
+    match o.core.types.shapes[t.id] {
+        .List(of) => return of
+        .Map(from, _) => return from
+        _ => trap("expected a list or map")
+    }
+}
+
+fn swap(mut o: emit_ctx.Out, t: types.Ty, p: Str, i: Str, j: Str) {
+    let c = emit_ctx.ct(mut o, t)
+    let r = emit_ctx.declare(mut o, c, "{p}[{i}]")
+    emit_ctx.line(mut o, "{p}[{i}] = {p}[{j}]; {p}[{j}] = {r};")
+}
+
+fn remove(mut o: emit_ctx.Out, len: Str, p: Str, i: Str) {
+    emit_ctx.line(mut o, "--{len}; memmove({p}+{i}, {p}+{i}+1, (size_t)({len}-{i}) * sizeof *{p});")
+}
+
+fn list_call(mut o: emit_ctx.Out, name: Str, result: types.Ty, values: List[emit_ctx.Value], loc: Str) -> Str {
+    let x = arg(values, 0)
+    let a = arg(values, 1)
+    let t = values[0].t
+    let len = "({x}).len"
+    let p = "({x}).ptr"
+    if name == "List.filled" {
+        let r = zero(mut o, result)
+        emit_types.reserve_list(mut o, result, r, x, loc)
+        emit_ctx.open(mut o, "while ({r}.len < {x})")
+        let of = element(o, result)
+        let value = emit_types.copy(mut o, of, a, loc)
+        emit_ctx.line(mut o, "{r}.ptr[{r}.len++] = {value};")
+        emit_ctx.close(mut o)
+        return r
+    }
+    let of = element(o, t)
+    match name {
+        "List.reserve" => emit_types.reserve_list(mut o, t, x, a, loc)
+        "List.push" | "List.insert" => {
+            let insert = name == "List.insert"
+            if insert {
+                emit_ctx.line(mut o, "if (M_RARE((uint64_t){a} > (uint64_t){len})) m_bad_index({a}, {len}, \"a list\", {loc});")
+            }
+            emit_types.reserve_list(mut o, t, x, "{len}+1", loc)
+            if insert {
+                emit_ctx.line(mut o, "memmove({p}+{a}+1, {p}+{a}, (size_t)({len}-{a}) * sizeof *{p});")
+            }
+            let i = if insert { a.copy() } else { len.copy() }
+            let value = emit_ctx.give(mut o, values[values.len() - 1])
+            emit_ctx.line(mut o, "{p}[{i}] = {value}; ++{len};")
+        }
+        "List.pop" => return option(mut o, result, len, "{p}[--{len}]")
+        "List.remove" => {
+            let i = emit_expr.index(mut o, t, x, a, loc)
+            let c = emit_ctx.ct(mut o, of)
+            let r = emit_ctx.declare(mut o, c, "{p}[{i}]")
+            remove(mut o, len, p, i)
+            return r
+        }
+        "List.first" => return option(mut o, result, len, "{p}[0]")
+        "List.last" => return option(mut o, result, len, "{p}[{len}-1]")
+        "List.get" => return option(mut o, result, "(uint64_t){a} < (uint64_t){len}", "{p}[{a}]")
+        "List.swap" => {
+            let i = emit_expr.index(mut o, t, x, a, loc)
+            let j = emit_expr.index(mut o, t, x, values[2].x, loc)
+            swap(mut o, of, p, i, j)
+        }
+        "List.reverse" => {
+            emit_ctx.open(mut o, "for (int64_t i = 0; i < {len}/2; ++i)")
+            swap(mut o, of, p, "i", "{len}-1-i")
+            emit_ctx.close(mut o)
+        }
+        "List.sort" | "List.sort_by" => {
+            var cmp: types.Ty? = none
+            if let v = values.get(1) { cmp = v.t }
+            let sort = emit_types.sort(mut o, t, cmp)
+            let extra = if a.is_empty() { "" } else { ", {a}" }
+            emit_ctx.line(mut o, "{sort}(&{x}{extra}, {loc});")
+        }
+        "List.contains" | "List.find" => {
+            let i = emit_ctx.declare(mut o, "int64_t", "0")
+            let equal = emit_types.equal(mut o, of, "{p}[{i}]", a)
+            emit_ctx.line(mut o, "while ({i} < {len} && !{equal}) ++{i};")
+            if result == emit_ctx.ty(o, "Bool") { return "{i} < {len}" }
+            return option(mut o, result, "{i} < {len}", i)
+        }
+        "List.join" => return "m_join({x}, {a}, {loc})"
+        "Map.keys" | "Map.values" => {
+            let r = zero(mut o, result)
+            let f = if name == "Map.keys" { "key" } else { "val" }
+            emit_types.reserve_list(mut o, result, r, len, loc)
+            emit_ctx.open(mut o, "for (int64_t i = 0; i < {len}; ++i)")
+            let ty = element(o, result)
+            let value = emit_types.copy(mut o, ty, "{p}[i].{f}", loc)
+            emit_ctx.line(mut o, "{r}.ptr[{r}.len++] = {value};")
+            emit_ctx.close(mut o)
+            return r
+        }
+        "Map.has" | "Map.get" | "Map.remove" => {
+            let i = emit_types.find_map(mut o, t, x, a)
+            if name == "Map.has" { return "{i} >= 0" }
+            let r = option(mut o, result, "{i} >= 0", "{p}[{i}].val")
+            if name == "Map.remove" {
+                emit_ctx.open(mut o, "if ({r}.some)")
+                emit_types.drop(mut o, of, "{p}[{i}].key")
+                remove(mut o, len, p, i)
+                let rebuild = emit_types.rebuild(mut o, t)
+                emit_ctx.line(mut o, "{rebuild}(&{x});")
+                emit_ctx.close(mut o)
+            }
+            return r
+        }
+        "List.clear" | "Map.clear" => {
+            emit_types.drop(mut o, t, x)
+            let c = emit_ctx.ct(mut o, t)
+            emit_ctx.line(mut o, "{x} = ({c}){{0}};")
+        }
+        _ => trap("unknown built-in {name}")
+    }
+    return "0"
+}
+
+fn io_error(o: emit_ctx.Out, t: types.Ty) -> Int {
+    match o.core.types.shapes[t.id] {
+        .Res(_, err) => {
+            match o.core.types.shapes[err.id] {
+                .Enum(id) => return id
+                _ => trap("expected IoError")
+            }
+        }
+        _ => trap("expected a failing call")
+    }
+}
+
+fn file_call(mut o: emit_ctx.Out, name: Str, t: types.Ty, path: Str, arg: Str, loc: Str) -> Str {
+    let r = zero(mut o, t)
+    let out = "&{r}.value"
+    let call = match name {
+        "read_file" => "m_file({path}, \"rb\", {out}, NULL, {loc})"
+        "write_file" | "append_file" => {
+            let mode = if name == "append_file" { "ab" } else { "wb" }
+            "m_file({path}, \"{mode}\", NULL, &{arg}, {loc})"
+        }
+        "run" => "m_run({path}, {arg}, {out}, {loc})"
+        "list_folder" => "m_list_folder({path}, {out}, {loc})"
+        _ => "m_{name}({path}, {loc})"
+    }
+    let err = emit_ctx.declare(mut o, "int", call)
+    emit_ctx.open(mut o, "if ({err})")
+    let e = "{r}.error"
+    emit_ctx.line(mut o, "{r}.failed = true;")
+    emit_ctx.line(mut o, "{e}.tag = {err} == ENOENT ? 0 : ({err} == EACCES || {err} == EPERM ? 1 : 2);")
+    let id = io_error(o, t)
+    let str = emit_ctx.ty(o, "Str")
+    for i, variant in o.core.types.enums[id].variants.copy() {
+        emit_ctx.open(mut o, "if (({e}).tag == {i})")
+        let obj = emit_ctx.tag(e, i)
+        let value = emit_types.copy(mut o, str, path, loc)
+        emit_types.store_field(mut o, obj, variant.fields[0], 0, value, loc)
+        if i == 2 {
+            emit_types.store_field(mut o, obj, variant.fields[1], 1, "m_reason({err}, {loc})", loc)
+        }
+        emit_ctx.close(mut o)
+    }
+    emit_ctx.close(mut o)
+    return r
+}
+
+pub fn builtin(mut o: emit_ctx.Out, name: Str, t: types.Ty, values: List[emit_ctx.Value], loc: Str) -> Str {
+    let x = arg(values, 0)
+    if name.ends_with(".len") { return "({x}).len" }
+    if name.ends_with(".is_empty") { return "!({x}).len" }
+    if name.ends_with(".copy") { return emit_types.copy(mut o, t, x, loc) }
+    if name.starts_with("List.") or name.starts_with("Map.") {
+        return list_call(mut o, name, t, values, loc)
+    }
+    let a = arg(values, 1)
+    match name {
+        "print" | "print_err" | "write" => {
+            let stream = if name == "print_err" { "stderr" } else { "stdout" }
+            emit_types.output(mut o, values[0].t, x, loc, stream, name != "write")
+        }
+        "trap" => emit_ctx.line(mut o, "m_trap({x}, {loc});")
+        "exit" => emit_ctx.line(mut o, "exit((int){x});")
+        "clock" => return "m_clock()"
+        "args" => return "m_args({loc})"
+        "is_file" => return "m_is_file({x}, {loc})"
+        "read_file" | "write_file" | "append_file" | "list_folder" | "make_folder" | "remove_file" | "run" => return file_call(mut o, name, t, x, a, loc)
+        "env" => {
+            let r = zero(mut o, t)
+            emit_ctx.line(mut o, "{r}.some = m_env({x}, &{r}.value, {loc});")
+            return r
+        }
+        "read_all" => return "m_read_all(stdin, {loc})"
+        "read_line" => {
+            let r = zero(mut o, t)
+            emit_ctx.line(mut o, "{r}.some = m_read_line(&{r}.value, {loc});")
+            return r
+        }
+        "min" | "max" => {
+            let op = if name == "min" { "<" } else { ">" }
+            return "({x} {op} {a} ? {x} : {a})"
+        }
+        "abs" => {
+            let n = emit_expr.number(o, t)
+            if not n.int {
+                let suffix = if n.bits == 32 { "f" } else { "" }
+                return "fabs{suffix}({x})"
+            }
+            if not n.signed { return x }
+            emit_ctx.line(mut o, "if (M_RARE({x} == INT{n.bits}_MIN)) m_overflow({loc});")
+            return "({x} < 0 ? -{x} : {x})"
+        }
+        "Str.contains" => return "m_find({x}, {a}) >= 0"
+        "Str.starts_with" | "Str.ends_with" => {
+            let m = "({x}).len"
+            let k = "({a}).len"
+            let slice = if name == "Str.starts_with" { "0, {k}" } else { "{m}-{k}, {m}" }
+            return "{k} <= {m} && m_same(m_sub({x}, {slice}), {a})"
+        }
+        "Str.find" => {
+            let i = emit_ctx.declare(mut o, "int64_t", "m_find({x}, {a})")
+            let c = emit_ctx.ct(mut o, t)
+            return "({c}){{{i} >= 0, {i}}}"
+        }
+        "Str.trim" => return "m_trim({x})"
+        "Str.split" => return "m_split({x}, {a}, false, {loc})"
+        "Str.lines" => return "m_split({x}, M_STR(\"\\n\"), true, {loc})"
+        "Str.upper" | "Str.lower" => return "m_case({x}, {name == "Str.upper"}, {loc})"
+        "Str.repeat" => return "m_repeat({x}, {a}, {loc})"
+        "Str.replace" => return "m_replace({x}, {a}, {values[2].x}, {loc})"
+        "Str.to_int" | "Str.to_float" => {
+            let r = zero(mut o, t)
+            let dest = if name == "Str.to_int" { "&{r}.value, NULL" } else { "NULL, &{r}.value" }
+            emit_ctx.line(mut o, "{r}.some = m_number({x}, {dest}, {loc});")
+            return r
+        }
+        "Str.push" => emit_ctx.line(mut o, "m_append(&{x}, {a}, {loc});")
+        "Str.push_byte" => emit_ctx.line(mut o, "m_byte(&{x}, {a}, {loc});")
+        "Str.push_char" => emit_ctx.line(mut o, "m_push_char(&{x}, {a}, {loc});")
+        "Str.reserve" => emit_ctx.line(mut o, "m_reserve(&{x}, {a}, {loc});")
+        "Str.clear" => emit_ctx.line(mut o, "({x}).len = 0;")
+        _ => {
+            let base = if name == "ln" { "log" } else { name.copy() }
+            let suffix = if emit_expr.number(o, t).bits == 32 { "f" } else { "" }
+            let extra = if a.is_empty() { "" } else { ", {a}" }
+            return "{base}{suffix}({x}{extra})"
+        }
+    }
+    return "0"
+}
+
+fn extern_type(mut o: emit_ctx.Out, t: types.Ty) -> Str {
+    if t == emit_ctx.ty(o, "()") { return "void" }
+    if t == emit_ctx.ty(o, "Str") { return "const char *" }
+    return emit_ctx.ct(mut o, t)
+}
+
+pub fn external(mut o: emit_ctx.Out, name: Str, t: types.Ty, values: List[emit_ctx.Value], loc: Str) -> Str {
+    var params: List[Str] = []
+    for v in values { params.push(extern_type(mut o, v.t)) }
+    if params.is_empty() { params.push("void") }
+    let type = extern_type(mut o, t)
+    o.externs[name.copy()] = "extern {type} {name}({params.join(", ")});"
+    var buffers: List[Str] = []
+    var args: List[Str] = []
+    for v in values {
+        if v.t != emit_ctx.ty(o, "Str") {
+            args.push(v.x.copy())
+            continue
+        }
+        emit_ctx.line(mut o, "if (M_RARE(({v.x}).len && memchr(({v.x}).ptr, 0, (size_t)({v.x}).len))) M_TRAP(\"zero byte in C string\", {loc});")
+        let p = emit_ctx.declare(mut o, "char *", "m_cstr({v.x}, {loc})")
+        buffers.push(p.copy())
+        args.push(take p)
+    }
+    let call = "{name}({args.join(", ")})"
+    var r = "0"
+    if t == emit_ctx.ty(o, "()") {
+        emit_ctx.line(mut o, "{call};")
+    } else {
+        let c = emit_ctx.ct(mut o, t)
+        r = emit_ctx.declare(mut o, c, call)
+    }
+    for p in buffers { emit_ctx.line(mut o, "m_free({p});") }
+    return r
+}

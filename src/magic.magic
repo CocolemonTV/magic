@@ -1,0 +1,620 @@
+use ast
+use check
+use emit
+use errors
+use fmt
+use modules
+use paths
+
+const usage = "Try magic run file.magic [args]\n    magic build file.magic [-o out] [--fast] [--link name]\n    magic check|test|fmt|c file.magic\n    magic new name"
+
+struct Options {
+    cmd: Str = ""
+    file: Str = ""
+    output: Str = ""
+    fast: Bool = false
+    asan: Bool = false
+    leaks: Bool = false
+    links: List[Str] = []
+    arguments: List[Str] = []
+}
+
+fn options(args: List[Str]) -> Options? {
+    var opts = Options()
+    var i = 0
+    while i < args.len() {
+        let arg = args[i].copy()
+        i += 1
+        if arg == "--asan" {
+            opts.asan = true
+        } else if arg == "--leaks" {
+            opts.leaks = true
+        } else if opts.cmd == "" {
+            opts.cmd = take arg
+        } else if opts.cmd == "run" and opts.file != "" {
+            if arg != "--" {
+                i -= 1
+            }
+            opts.arguments = args[i..args.len()].copy()
+            break
+        } else if opts.cmd == "build" and arg == "--fast" {
+            opts.fast = true
+        } else if opts.cmd == "build" and arg == "-o" and i < args.len() {
+            opts.output = args[i].copy()
+            i += 1
+        } else if opts.cmd == "build" and arg == "--link" and i < args.len() {
+            opts.links.push("-l" + args[i])
+            i += 1
+        } else if opts.file == "" and not arg.starts_with("-") {
+            opts.file = take arg
+        } else {
+            return none
+        }
+    }
+    return take opts
+}
+
+fn problem(file: Str, what: Str, fix: Str) -> errors.Error {
+    return errors.oops(file, ast.Pos(line: 1, col: 1), what, fix)
+}
+
+fn io(file: Str) -> errors.Error {
+    return problem(
+        file,
+        "Could not use {file}.",
+        "Check that the folder exists and you have permission to use it."
+    )
+}
+
+// Publishing a finished executable needs an atomic rename on the same volume.
+extern fn rename(from: Str, to: Str) -> I32
+extern fn rmdir(path: Str) -> I32
+extern fn getpid() -> I32
+extern fn m_capture(fd: I32, path: Str) -> I32
+extern fn dup2(saved: I32, fd: I32) -> I32
+extern fn close(fd: I32) -> I32
+extern fn m_new_folder(path: Str) -> Bool
+extern fn m_same_file(a: Str, b: Str) -> Bool
+extern fn m_modified(path: Str) -> Float
+extern fn m_darwin() -> Bool
+extern fn m_arm64() -> Bool
+
+fn create(file: Str) ! errors.Error {
+    wild {
+        if not m_new_folder(file) {
+            if m_same_file(file, file) {
+                fail problem(file, "{file} already exists.", "Choose a new folder for the project.")
+            }
+            fail io(file)
+        }
+    }
+    let path = paths.join(file, "main.magic")
+    write_file(path, "fn main() {{\n    print(\"Hello, Magic!\")\n}}\n") else fail io(path)
+    print("Try magic run {path}")
+}
+
+fn cache_dir() -> Str {
+    if let dir = env("MAGIC_CACHE") {
+        if dir != "" {
+            return modules.normalize(dir)
+        }
+    }
+    if let base = env("XDG_CACHE_HOME") {
+        if base != "" {
+            return paths.join(base, "magic")
+        }
+    }
+    let home = env("HOME") else "."
+    wild {
+        if m_darwin() {
+            return paths.join(home, "Library/Caches/magic")
+        }
+    }
+    return paths.join(home, ".cache/magic")
+}
+
+fn ensure(dir: Str) ! errors.Error {
+    if dir == "/" or dir == "." {
+        return
+    }
+    wild {
+        if m_same_file(dir, dir) {
+            return
+        }
+    }
+    try ensure(paths.parent(dir))
+    wild {
+        if m_new_folder(dir) {
+            return
+        }
+    }
+    // Another compiler can create the same cache while we wait.
+    make_folder(dir) else fail io(dir)
+}
+
+struct Entry {
+    file: Str
+    time: Float
+}
+
+fn newer(a: Entry, b: Entry) -> Bool = a.time > b.time or (a.time == b.time and a.file < b.file)
+
+fn cache_name(s: Str) -> Bool {
+    if s.len() != 64 {
+        return false
+    }
+    for b in s {
+        if not (b >= '0' and b <= '9' or b >= 'a' and b <= 'f') {
+            return false
+        }
+    }
+    return true
+}
+
+fn prune(dir: Str) ! errors.Error {
+    let names = list_folder(dir) else fail io(dir)
+    if names.len() <= 200 {
+        return
+    }
+    var entries: List[Entry] = []
+    for name in names {
+        if not cache_name(name) {
+            continue
+        }
+        let file = paths.join(dir, name)
+        wild {
+            let time = m_modified(file)
+            if time >= 0.0 {
+                entries.push(Entry(file: take file, time: time))
+            }
+        }
+    }
+    entries.sort_by(newer)
+    for i in 200..entries.len() {
+        _ = remove_file(entries[i].file)
+    }
+}
+
+fn flags(opts: Options) -> List[Str] {
+    var out = [
+        "-std=c11",
+        "-fno-strict-aliasing",
+        "-fwrapv",
+        if opts.fast {
+            "-O3"
+        } else {
+            "-O1"
+        },
+        "-pthread"
+    ]
+    for link in opts.links {
+        if link != "-lm" {
+            out.push(link.copy())
+        }
+    }
+    out.push("-lm")
+    if opts.asan {
+        out.push("-fsanitize=address,undefined")
+        out.push("-fno-sanitize-recover=all")
+        out.push("-fno-omit-frame-pointer")
+    }
+    return out
+}
+
+fn work_dir(path: Str) -> Str ! errors.Error {
+    let parent = paths.parent(path)
+    wild {
+        for i in 0..100 {
+            let dir = paths.join(parent, ".magic-{getpid()}-{i}")
+            if m_new_folder(dir) {
+                return dir
+            }
+            if not m_same_file(dir, dir) {
+                break
+            }
+        }
+    }
+    fail io(parent)
+}
+
+fn restore(fd: I32, saved: I32) {
+    wild {
+        if saved >= 0 {
+            _ = dup2(saved, fd)
+            _ = close(saved)
+        }
+    }
+}
+
+fn invoke(args: List[Str], dir: Str, file: Str) ! errors.Error {
+    var compilers = ["clang", "gcc", "cc"]
+    if let cc = env("CC") {
+        if cc != "" {
+            compilers = [cc.copy()]
+        }
+    }
+    let stdout = paths.join(dir, "stdout")
+    let stderr = paths.join(dir, "stderr")
+    for cc in compilers {
+        var out: I32 = -1
+        var err: I32 = -1
+        wild {
+            out = m_capture(1, stdout)
+            err = m_capture(2, stderr)
+        }
+        let code = run(cc, args) else (e) {
+            match e {
+                .NotFound(_) => -1
+                _ => -2
+            }
+        }
+        restore(2, err)
+        restore(1, out)
+        var why = ""
+        if code > 0 {
+            why = read_file(stderr) else ""
+            if why == "" {
+                why = read_file(stdout) else ""
+            }
+        }
+        _ = remove_file(stdout)
+        _ = remove_file(stderr)
+        if code == 0 {
+            return
+        }
+        if code == -1 {
+            continue
+        }
+        if code == -2 {
+            fail io(cc)
+        }
+        fail problem(
+            file,
+            "The C compiler refused the program. This is a bug in Magic.",
+            "Please include this C file in a bug report: {args[0]}\n{why.trim()}"
+        )
+    }
+    _ = remove_file(args[0])
+    wild {
+        _ = rmdir(dir)
+    }
+    fail problem(
+        file,
+        "I could not find a C compiler.",
+        "Install clang or gcc, or set CC to the compiler path."
+    )
+}
+
+fn compile(c: Str, flags: List[Str], path: Str, file: Str) ! errors.Error {
+    let dir = try work_dir(path)
+    let source = paths.join(dir, "program.c")
+    let binary = paths.join(dir, "program")
+    write_file(source, c) else fail io(source)
+    var args = flags.copy()
+    args.insert(0, source.copy())
+    args.push("-o")
+    args.push(binary.copy())
+    try invoke(args, dir, file)
+    _ = remove_file(source)
+    wild {
+        let status = rename(binary, path)
+        if status != 0 {
+            _ = remove_file(binary)
+        }
+        _ = rmdir(dir)
+        if status != 0 {
+            fail io(path)
+        }
+    }
+}
+
+fn output(opts: Options, files: List[Str]) -> Str ! errors.Error {
+    var out = opts.output.copy()
+    if out == "" {
+        let name = paths.name(opts.file)
+        out = if name.ends_with(".magic") {
+            name[0..name.len() - 6].copy()
+        } else {
+            name.copy()
+        }
+    }
+    for file in files {
+        wild {
+            if m_same_file(file, out) {
+                fail problem(
+                    opts.file,
+                    "The output would replace a source file.",
+                    "Choose another name with -o."
+                )
+            }
+        }
+    }
+    return out
+}
+
+fn executable(c: Str, opts: Options, files: List[Str]) -> Int ! errors.Error {
+    let args = flags(opts)
+    if opts.cmd == "build" {
+        try compile(c, args, try output(opts, files), opts.file)
+        return 0
+    }
+    let dir = cache_dir()
+    let path = paths.join(dir, cache_key(c, args, opts.leaks))
+    if not is_file(path) {
+        try ensure(dir)
+        try compile(c, args, path, opts.file)
+        try prune(dir)
+    }
+    let binary = if path.contains("/") {
+        path.copy()
+    } else {
+        "./" + path
+    }
+    return run(binary, opts.arguments) else fail io(path)
+}
+
+fn command(opts: Options) -> Int ! errors.Error {
+    match opts.cmd {
+        "" | "-h" | "--help" | "help" => {
+            print(usage)
+            return 0
+        }
+        "new" | "run" | "test" | "check" | "build" | "fmt" | "c" => {}
+        _ => {
+            print_err(usage)
+            return 2
+        }
+    }
+    if opts.file == "" {
+        print_err(usage)
+        return 2
+    }
+    let file = modules.normalize(opts.file)
+    if opts.cmd == "new" {
+        try create(file)
+        return 0
+    }
+    if opts.cmd == "fmt" {
+        let entry = try modules.read(file)
+        let text = try fmt.fmt(entry.text, file)
+        if text != entry.text {
+            write_file(file, text) else fail io(file)
+        }
+        return 0
+    }
+    let testing = opts.cmd == "test"
+    let program = try check.check(file, testing)
+    if opts.cmd == "check" {
+        return 0
+    }
+    let files = program.files.copy()
+    let c = emit.emit(take program, testing, opts.leaks)
+    if opts.cmd == "c" {
+        write(c)
+        return 0
+    }
+    return try executable(c, opts, files)
+}
+
+fn status() -> Int {
+    let opts = options(args()) else {
+        print_err(usage)
+        return 2
+    }
+    return command(opts) else (e) {
+        var source = ""
+        if opts.cmd != "new" and is_file(e.file) {
+            source = read_file(e.file) else ""
+        }
+        print_err(errors.report(e, source))
+        2
+    }
+}
+
+fn main() {
+    let code = status()
+    if code != 0 {
+        exit(code)
+    }
+}
+
+// Match the bootstrap compiler's JSON spelling, including an unset CC.
+fn quoted(s: Str) -> Str {
+    var out = "\""
+    let digits = "0123456789abcdef"
+    for b in s {
+        match b {
+            '"' => out.push("\\\"")
+            '\\' => out.push("\\\\")
+            '\n' => out.push("\\n")
+            '\r' => out.push("\\r")
+            '\t' => out.push("\\t")
+            '\x08' => out.push("\\b")
+            '\x0c' => out.push("\\f")
+            _ => {
+                if b < 32 {
+                    out += "\\u00"
+                    out.push_byte(digits[Int(b) / 16])
+                    out.push_byte(digits[Int(b) % 16])
+                } else {
+                    out.push_byte(b)
+                }
+            }
+        }
+    }
+    out += "\""
+    return out
+}
+
+fn cache_key(c: Str, flags: List[Str], leaks: Bool) -> Str {
+    var parts: List[Str] = []
+    for flag in flags {
+        parts.push(quoted(flag))
+    }
+    let cc = if let value = env("CC") {
+        quoted(value)
+    } else {
+        "null"
+    }
+    var os = "linux"
+    var arch = "x64"
+    wild {
+        if m_darwin() {
+            os = "darwin"
+        }
+        if m_arm64() {
+            arch = "arm64"
+        }
+    }
+    let leak = if leaks {
+        "true"
+    } else {
+        "null"
+    }
+    let settings = "[[{parts.join(",")}],{cc},\"{os}\",\"{arch}\",{leak}]"
+    return sha256(c + settings)
+}
+
+fn rotate(x: U32, n: U32) -> U32 = (x >> n) | (x << (32 - n))
+
+fn sha256(take text: Str) -> Str {
+    let k: List[U32] = [
+        0x428a2f98,
+        0x71374491,
+        0xb5c0fbcf,
+        0xe9b5dba5,
+        0x3956c25b,
+        0x59f111f1,
+        0x923f82a4,
+        0xab1c5ed5,
+        0xd807aa98,
+        0x12835b01,
+        0x243185be,
+        0x550c7dc3,
+        0x72be5d74,
+        0x80deb1fe,
+        0x9bdc06a7,
+        0xc19bf174,
+        0xe49b69c1,
+        0xefbe4786,
+        0x0fc19dc6,
+        0x240ca1cc,
+        0x2de92c6f,
+        0x4a7484aa,
+        0x5cb0a9dc,
+        0x76f988da,
+        0x983e5152,
+        0xa831c66d,
+        0xb00327c8,
+        0xbf597fc7,
+        0xc6e00bf3,
+        0xd5a79147,
+        0x06ca6351,
+        0x14292967,
+        0x27b70a85,
+        0x2e1b2138,
+        0x4d2c6dfc,
+        0x53380d13,
+        0x650a7354,
+        0x766a0abb,
+        0x81c2c92e,
+        0x92722c85,
+        0xa2bfe8a1,
+        0xa81a664b,
+        0xc24b8b70,
+        0xc76c51a3,
+        0xd192e819,
+        0xd6990624,
+        0xf40e3585,
+        0x106aa070,
+        0x19a4c116,
+        0x1e376c08,
+        0x2748774c,
+        0x34b0bcb5,
+        0x391c0cb3,
+        0x4ed8aa4a,
+        0x5b9cca4f,
+        0x682e6ff3,
+        0x748f82ee,
+        0x78a5636f,
+        0x84c87814,
+        0x8cc70208,
+        0x90befffa,
+        0xa4506ceb,
+        0xbef9a3f7,
+        0xc67178f2
+    ]
+    var state: List[U32] = [
+        0x6a09e667,
+        0xbb67ae85,
+        0x3c6ef372,
+        0xa54ff53a,
+        0x510e527f,
+        0x9b05688c,
+        0x1f83d9ab,
+        0x5be0cd19
+    ]
+    let bits = text.len() * 8
+    text.push_byte(128)
+    while text.len() % 64 != 56 {
+        text.push_byte(0)
+    }
+    for i in 0..8 {
+        text.push_byte(U8.wrap(bits >> (56 - 8 * i)))
+    }
+    var w = List.filled(64, U32(0))
+    for block in 0..text.len() / 64 {
+        for i in 0..16 {
+            let j = block * 64 + i * 4
+            w[i] = (U32(text[j]) << 24) | (U32(text[j + 1]) << 16) | (U32(text[j + 2]) << 8) | U32(
+                text[j + 3]
+            )
+        }
+        for i in 16..64 {
+            let x = w[i - 15]
+            let y = w[i - 2]
+            let s0 = rotate(x, 7) ^ rotate(x, 18) ^ (x >> 3)
+            let s1 = rotate(y, 17) ^ rotate(y, 19) ^ (y >> 10)
+            w[i] = w[i - 16] +% s0 +% w[i - 7] +% s1
+        }
+        var a = state[0]
+        var b = state[1]
+        var c = state[2]
+        var d = state[3]
+        var e = state[4]
+        var f = state[5]
+        var g = state[6]
+        var h = state[7]
+        for i in 0..64 {
+            let s1 = rotate(e, 6) ^ rotate(e, 11) ^ rotate(e, 25)
+            let choose = (e & f) ^ (~e & g)
+            let t1 = h +% s1 +% choose +% k[i] +% w[i]
+            let s0 = rotate(a, 2) ^ rotate(a, 13) ^ rotate(a, 22)
+            let majority = (a & b) ^ (a & c) ^ (b & c)
+            let t2 = s0 +% majority
+            h = g
+            g = f
+            f = e
+            e = d +% t1
+            d = c
+            c = b
+            b = a
+            a = t1 +% t2
+        }
+        for i, word in [a, b, c, d, e, f, g, h] {
+            state[i] = state[i] +% word
+        }
+    }
+    let digits = "0123456789abcdef"
+    var result = ""
+    for word in state {
+        for i in 0..8 {
+            result.push_byte(digits[Int((word >> U32(28 - i * 4)) & 15)])
+        }
+    }
+    return result
+}
+
+test "cache digest" {
+    assert sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}

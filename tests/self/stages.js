@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const dir = join(root, '.cache/self/m1/stages');
-const env = { ...process.env, MAGIC_HOME: root, MAGIC_CACHE: dir, TMPDIR: dir };
+const env = { ...process.env, MAGIC_HOME: '.', MAGIC_CACHE: dir, TMPDIR: dir };
 const cc = env.CC || 'cc';
 
 function run(program, ...args) {
@@ -39,6 +40,15 @@ test('the second and third stages emit identical C', () => {
     }
     assert.fail(`stage2.c and stage3.c differ at byte ${i}, line ${line} in ${dir}`);
   }
-  assert.equal(run(third.path, 'run', 'examples/calc.magic', '1+2').toString(), '3.0\n');
   console.log(`Stages 2 and 3 match (${third.source.length} bytes).`);
+  const sample = 'examples/calc.magic';
+  const c = run(third.path, 'c', sample);
+  const flags = ['-std=c11', '-fno-strict-aliasing', '-fwrapv', '-O1', '-pthread', '-lm'];
+  const settings = JSON.stringify([flags, env.CC, process.platform, process.arch, null]);
+  const key = createHash('sha256').update(c).update(settings).digest('hex');
+  assert.equal(run(third.path, 'run', sample, '1+2').toString(), '3.0\n');
+  const binary = join(dir, key);
+  const before = statSync(binary).mtimeMs;
+  assert.equal(run(third.path, 'run', sample, '--', '-3*4').toString(), '-12.0\n');
+  assert.equal(statSync(binary).mtimeMs, before);
 });
