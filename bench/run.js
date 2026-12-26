@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const bench = dirname(fileURLToPath(import.meta.url));
 const root = dirname(bench);
 const cache = join(root, '.cache', 'bench');
-const magic = join(root, 'boot', 'magic.js');
+const magic = join(root, 'bin', 'magic');
 const go = process.env.GO || 'go';
 const zig = process.env.ZIG || 'zig';
 const env = {
@@ -31,7 +31,7 @@ const languages = {
   go: { ext: 'go', version: [go, 'version'], build: (s, o) => [go, 'build', '-o', o, s] },
   zig: zigMode('ReleaseFast'), 'zig-safe': zigMode('ReleaseSafe'),
   magic: { ext: 'magic', version: [process.execPath, '--version'],
-    build: (s, o) => [process.execPath, magic, 'build', s, '--fast', '-o', o] },
+    build: (s, o) => [magic, 'build', s, '--fast', '-o', o] },
 };
 
 function rust(checked) {
@@ -75,14 +75,13 @@ function run([cmd, ...args], extra = {}) {
 function versions(ids, skipped) {
   const found = {};
   for (const id of ids) {
-    if (id === 'magic' && ['boot/magic.js', 'boot/parse.js', 'boot/check.js', 'boot/emit.js', 'rt/magic.h'].some(
-      file => !existsSync(join(root, file)))) {
-      skipped.push('Skipping Magic because the boot compiler is incomplete.');
+    if (id === 'magic' && !existsSync(magic)) {
+      skipped.push('Skipping Magic. Run ./make.sh first.');
       continue;
     }
     try {
       const version = run(languages[id].version).output.split('\n')[0];
-      found[id] = id === 'magic' ? 'Magic 0.1 boot, Node ' + version : version;
+      found[id] = id === 'magic' ? 'Magic 0.1' : version;
     } catch (e) {
       if (e.code !== 'ENOENT') throw e;
       skipped.push('Skipping ' + id + ' because ' + languages[id].version[0] + ' was not found.');

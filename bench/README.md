@@ -27,7 +27,7 @@ a failing compiler or a result mismatch stops the run.
 | go | go build |
 | zig | zig build-exe -lc -O ReleaseFast |
 | zig-safe | zig build-exe -lc -O ReleaseSafe |
-| magic | node boot/magic.js build --fast |
+| magic | bin/magic build --fast |
 
 Zig uses its standard C entry point and printf, with the standard
 `std.debug.no_panic` handler in both modes. This handler traps without formatting
