@@ -189,7 +189,7 @@ trapped: index 5 is past the end of a list of 3
 
 `else` · `or` · `and` · `not` · `== != < <= > >=` (no chains) · `|` · `^` · `&` · `<< >>` · `+ - +% -%` · `* / % *%` · unary `- ~ try take mut` · `x.y  x[i]  x[a..b]  f(x)`
 
-`+` on two `Str` makes a new one. `and`/`or` stop early. Everything else runs left to right.
+`+` on two `Str` makes a new one. Two maps are equal when they hold the same things, in any order. `upper` and `lower` change A to Z only. `and`/`or` stop early. Everything else runs left to right.
 
 `"{expr}"` puts a value in text; `{{` and `}}` are plain braces. Escapes: `\n \t \r \0 \\ \" \x41 \u{1F34B}`. In text `\x` stops at `\x7F`; for other raw bytes use `push_byte`.
 
@@ -200,7 +200,9 @@ trapped: index 5 is past the end of a list of 3
 **Anywhere:** `print(x)` (adds a newline), `write(x)` (doesn't), `print_err(x)`, `trap(s)`, `assert cond`, `min(a, b)`, `max(a, b)`, `abs(x)`, `sqrt sin cos tan atan2 exp ln pow floor ceil round`, `args() -> List[Str]` (without the program's name), `exit(code)`, `clock() -> Float` (seconds, only for measuring), `read_line() -> Str?`, `read_all() -> Str`, `read_file(path) -> Str ! IoError`, `write_file(path, text) ! IoError`.
 `enum IoError { NotFound(path: Str)  Denied(path: Str)  Other(path: Str, why: Str) }`
 
-**Str:** `len is_empty contains(s) starts_with(s) ends_with(s) find(s) -> Int? · trim()` *view* `· split(sep) -> List[Str] · lines() -> List[Str] · upper lower repeat(n) replace(a, b) · to_int() -> Int? · to_float() -> Float? · copy · push(s) · push_byte(b) · clear · reserve(n)`
+**Files and programs:** `is_file(path) -> Bool`, `list_folder(path) -> List[Str] ! IoError` (names, sorted), `make_folder(path) ! IoError` (fine if it is there), `remove_file(path) ! IoError`, `append_file(path, text) ! IoError`, `run(program, args) -> Int ! IoError` (its exit code; `args` is a `List[Str]`, no shell in between, shares the terminal), `env(name) -> Str?`. A zero byte in a path gives `IoError.Other`.
+
+**Str:** `len is_empty contains(s) starts_with(s) ends_with(s) find(s) -> Int? · trim()` *view* `· split(sep) -> List[Str] · lines() -> List[Str] · upper lower repeat(n) replace(a, b) · to_int() -> Int? · to_float() -> Float? · copy · push(s) · push_byte(b) · push_char(code)` (a Unicode code point as UTF-8, traps when there is no such character) ` · clear · reserve(n)`
 
 **List[T]:** `len is_empty · push(take x) · pop() -> T? · insert(i, take x) · remove(i) -> T · clear · reserve(n) · swap(i, j) · reverse · sort() · sort_by(fn(T, T) -> Bool) · contains(x) · find(x) -> Int? · join(sep) -> Str` (for `List[Str]`) `· first() last() get(i) -> T?` *view* `· copy`. `xs[a..b]` is a view of part of a list. `List.filled(n, x)` makes `n` copies.
 
