@@ -1,0 +1,8 @@
+// bad: 6 Bool
+fn compare(a: Int, b: Int) -> Int = a - b
+
+fn main() {
+    var xs = [2, 1]
+    xs.sort_by(compare)
+    print(xs)
+}

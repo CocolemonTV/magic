@@ -1,0 +1,10 @@
+// bad: 9 word
+fn reset(mut a: Str, mut b: Str) {
+    a.clear()
+    b.clear()
+}
+
+fn main() {
+    var word = "tea"
+    reset(mut word, mut word)
+}

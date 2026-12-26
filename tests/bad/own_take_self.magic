@@ -1,0 +1,10 @@
+// bad: 9 take
+struct Book {
+    title: Str
+    fn close(take self) { print(self.title) }
+}
+
+fn main() {
+    let book = Book(title: "Sea")
+    book.close()
+}

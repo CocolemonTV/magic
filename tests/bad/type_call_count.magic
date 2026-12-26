@@ -1,0 +1,6 @@
+// bad: 5 square
+fn square(n: Int) -> Int = n * n
+
+fn main() {
+    print(square(1, 2))
+}

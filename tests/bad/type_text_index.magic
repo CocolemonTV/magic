@@ -1,0 +1,5 @@
+// bad: 4 Int
+fn main() {
+    let word = "oak"
+    print(word[true])
+}

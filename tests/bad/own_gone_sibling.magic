@@ -1,0 +1,12 @@
+// bad: 11 pair
+struct Pair {
+    a: Str
+    b: Str
+}
+
+fn main() {
+    let pair = Pair(a: "a", b: "b")
+    let left = take pair.a
+    print(left)
+    print(pair.b)
+}

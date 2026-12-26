@@ -1,0 +1,7 @@
+// bad: 5 key
+enum Tag { Measure(amount: Float) }
+
+fn main() {
+    let m: Map[Tag, Int] = [:]
+    print(m)
+}

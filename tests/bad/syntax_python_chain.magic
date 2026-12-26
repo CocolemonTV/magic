@@ -1,0 +1,5 @@
+// bad: 4 comparison
+fn main() {
+    let n = 1
+    print(0 < n < 5)
+}

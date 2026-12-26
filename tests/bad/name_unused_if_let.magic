@@ -1,0 +1,4 @@
+// bad: 3 line
+fn main() {
+    if let line = read_line() { print("ok") }
+}

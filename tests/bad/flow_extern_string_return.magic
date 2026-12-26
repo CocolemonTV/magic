@@ -1,0 +1,6 @@
+// bad: 2 Str
+extern fn label() -> Str
+
+fn main() {
+    print("ok")
+}

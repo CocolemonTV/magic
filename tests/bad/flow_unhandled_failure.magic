@@ -1,0 +1,5 @@
+// bad: 3 try
+fn main() {
+    let text = read_file("note")
+    print(text)
+}

@@ -1,0 +1,10 @@
+// bad: 7 state
+struct State { names: List[Str] }
+
+fn main() {
+    var state = State(names: ["Ann"])
+    for name in state.names {
+        state = State(names: [])
+        print(name)
+    }
+}

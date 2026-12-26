@@ -1,0 +1,5 @@
+// bad: 3 comment
+fn main() {
+    # a note
+    print(1)
+}

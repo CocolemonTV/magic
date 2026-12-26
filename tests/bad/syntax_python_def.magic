@@ -1,0 +1,2 @@
+// bad: 2 fn
+def main() { print(1) }

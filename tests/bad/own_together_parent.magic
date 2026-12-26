@@ -1,0 +1,10 @@
+// bad: 8 row
+struct Row { names: List[Str] }
+
+fn main() {
+    var row = Row(names: ["a"])
+    together {
+        print(row)
+        row.names.clear()
+    }
+}

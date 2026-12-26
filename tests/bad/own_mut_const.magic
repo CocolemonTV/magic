@@ -1,0 +1,6 @@
+// bad: 5 mut
+const greeting = "hello"
+
+fn main() {
+    greeting.clear()
+}

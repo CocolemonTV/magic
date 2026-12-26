@@ -1,0 +1,5 @@
+// bad: 3 comma
+fn main() {
+    let xs = [1 2]
+    print(xs)
+}

@@ -1,0 +1,7 @@
+// bad: 6 word
+fn send(a: Str, take b: Str) { print(a + b) }
+
+fn main() {
+    let word = read_all()
+    send(word, take word)
+}

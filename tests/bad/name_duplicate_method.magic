@@ -1,0 +1,10 @@
+// bad: 5 area
+struct Shape {
+    side: Int
+    fn area(self) -> Int = self.side * self.side
+    fn area(self) -> Int = self.side
+}
+
+fn main() {
+    print(Shape(side: 2).area())
+}

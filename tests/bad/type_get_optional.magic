@@ -1,0 +1,5 @@
+// bad: 4 optional
+fn main() {
+    let m: Map[Str, Int?] = ["x": none]
+    print(m.get("x"))
+}

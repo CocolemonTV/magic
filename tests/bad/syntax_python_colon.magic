@@ -1,0 +1,4 @@
+// bad: 3 block
+fn main() {
+    if true: { print(1) }
+}

@@ -1,0 +1,15 @@
+// A failing call names its error type. Handle it with else.
+enum Problem {
+    TooFew
+}
+
+fn share(apples: Int) -> Int ! Problem {
+    if apples < 2 { fail Problem.TooFew }
+    return apples / 2
+}
+
+fn main() {
+    let each = share(1) else 0
+    print(each)
+}
+// Prints 0

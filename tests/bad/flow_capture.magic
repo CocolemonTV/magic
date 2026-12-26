@@ -1,0 +1,6 @@
+// bad: 4 limit
+fn main() {
+    let limit = 2
+    let f: fn(Int) -> Bool = fn(x) => x < limit
+    print(f(limit))
+}

@@ -1,0 +1,6 @@
+// bad: 2 capital
+struct point { x: Int }
+
+fn main() {
+    print(1)
+}

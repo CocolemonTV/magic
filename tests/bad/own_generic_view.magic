@@ -1,0 +1,8 @@
+// bad: 3 copy
+fn head[T](items: List[T]) -> T {
+    return items[0]
+}
+
+fn main() {
+    print(head(["tea"]))
+}

@@ -1,0 +1,7 @@
+// bad: 5 take
+const greeting = "hello"
+
+fn main() {
+    let saved = take greeting
+    print(saved)
+}

@@ -1,0 +1,6 @@
+// bad: 4 Float
+fn main() {
+    let n = 3
+    let ratio: Float = n
+    print(ratio)
+}

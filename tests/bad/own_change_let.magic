@@ -1,0 +1,5 @@
+// bad: 4 word
+fn main() {
+    let word = "tea"
+    word.clear()
+}

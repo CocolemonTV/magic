@@ -1,0 +1,10 @@
+// bad: 6 book
+fn main() {
+    var book = ["a": ["one"]]
+    for key, mut row in book {
+        for word in row {
+            book.clear()
+            print("{key} {word}")
+        }
+    }
+}

@@ -1,0 +1,76 @@
+// Redirect stdout to sky.ppm. Each pixel sends a ray from the origin.
+struct Vec {
+    x: Float
+    y: Float
+    z: Float
+
+    fn dot(self, b: Vec) -> Float = self.x * b.x + self.y * b.y + self.z * b.z
+
+    fn scale(self, k: Float) -> Vec = Vec(x: self.x * k, y: self.y * k, z: self.z * k)
+
+    fn unit(self) -> Vec = self.scale(1.0 / sqrt(self.dot(self)))
+
+    fn minus(self, b: Vec) -> Vec = Vec(x: self.x - b.x, y: self.y - b.y, z: self.z - b.z)
+}
+
+struct Sphere {
+    center: Vec
+    radius: Float
+    color: Vec
+
+    // The shorter root is the first surface the ray meets.
+    fn hit(self, ray: Vec) -> Float? {
+        let along = ray.dot(self.center)
+        let square = self.radius * self.radius - self.center.dot(self.center) + along * along
+        if square < 0.0 { return none }
+        let near = along - sqrt(square)
+        if near <= 0.0 { return none }
+        return near
+    }
+}
+
+fn shade(ray: Vec, scene: List[Sphere], light: Vec) -> Vec {
+    var nearest = 1e9
+    var color = Vec(x: 0.55, y: 0.78, z: 1.0).scale(0.8 - ray.y * 0.4)
+    for ball in scene {
+        let distance = ball.hit(ray) else continue
+        if distance >= nearest { continue }
+        nearest = distance
+        let normal = ray.scale(distance).minus(ball.center).unit()
+        let diffuse = max(0.0, normal.dot(light))
+        color = ball.color.scale(0.12 + 0.88 * diffuse)
+    }
+    return color
+}
+
+fn channel(x: Float) -> Int = Int(255.0 * sqrt(min(1.0, max(0.0, x))))
+
+fn main() {
+    let scene = [
+        Sphere(center: Vec(x: -0.55, y: 0.0, z: 2.5), radius: 0.7,
+            color: Vec(x: 0.95, y: 0.18, z: 0.08)),
+        Sphere(center: Vec(x: 0.6, y: -0.22, z: 2.1), radius: 0.48,
+            color: Vec(x: 0.05, y: 0.4, z: 0.85)),
+        Sphere(center: Vec(x: 0.0, y: -100.7, z: 2.0), radius: 100.0,
+            color: Vec(x: 0.3, y: 0.55, z: 0.32))
+    ]
+    let light = Vec(x: -1.0, y: 2.0, z: -1.0).unit()
+    let width = 240
+    let height = 150
+    print("P3\n{width} {height}\n255")
+    for y in 0..height {
+        for x in 0..width {
+            let ray = Vec(x: Float(x) + 0.5 - Float(width) / 2.0,
+                y: Float(height) / 2.0 - Float(y) - 0.5, z: 175.0).unit()
+            let rgb = shade(ray, scene, light)
+            print("{channel(rgb.x)} {channel(rgb.y)} {channel(rgb.z)}")
+        }
+    }
+}
+
+test "a ray through the center hits the near side" {
+    let forward = Vec(x: 0.0, y: 0.0, z: 1.0)
+    let ball = Sphere(center: forward.scale(3.0), radius: 1.0, color: forward)
+    assert (ball.hit(forward) else 0.0) == 2.0
+    assert ball.hit(forward.scale(-1.0)) == none
+}

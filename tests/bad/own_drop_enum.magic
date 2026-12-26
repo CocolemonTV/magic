@@ -1,0 +1,9 @@
+// bad: 4 drop
+enum State {
+    Ready
+    fn drop(mut self) { print(self) }
+}
+
+fn main() {
+    print(State.Ready)
+}

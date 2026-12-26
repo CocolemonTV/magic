@@ -1,0 +1,5 @@
+// bad: 4 copy
+fn main() {
+    let names = ["Ann"]
+    print(read_line() else names[0])
+}

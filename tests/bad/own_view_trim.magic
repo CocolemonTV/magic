@@ -1,0 +1,11 @@
+// bad: 10 names
+fn show(text: Str, n: Int) { print("{text} {n}") }
+fn grow(mut names: List[Str]) -> Int {
+    names.push("new")
+    return names.len()
+}
+
+fn main() {
+    var names = ["Ada"]
+    show(names[0].trim(), grow(mut names))
+}

@@ -1,0 +1,11 @@
+// bad: 10 pair
+struct Pair {
+    left: Str
+    right: Str
+}
+fn append(mut p: Pair, text: Str) { p.right.push(text) }
+
+fn main() {
+    var pair = Pair(left: "a", right: "b")
+    append(mut pair, pair.left)
+}

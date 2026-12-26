@@ -1,0 +1,4 @@
+// bad: 3 not
+fn main() {
+    if !false { print(1) }
+}

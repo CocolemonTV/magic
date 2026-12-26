@@ -1,0 +1,7 @@
+// bad: 6 word
+fn clear(mut text: Str) { text.clear() }
+
+fn main() {
+    let word = "tea"
+    clear(mut word)
+}

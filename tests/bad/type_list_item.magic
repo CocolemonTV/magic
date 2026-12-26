@@ -1,0 +1,5 @@
+// bad: 3 Int
+fn main() {
+    let xs: List[Int] = [1, true]
+    print(xs)
+}

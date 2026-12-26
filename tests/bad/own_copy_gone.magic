@@ -1,0 +1,9 @@
+// bad: 7 word
+fn consume(take text: Str) { print(text) }
+
+fn main() {
+    let word = read_all()
+    consume(take word)
+    let next = word.copy()
+    print(next)
+}

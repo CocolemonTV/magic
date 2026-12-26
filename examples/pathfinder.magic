@@ -1,0 +1,122 @@
+// A* on a text map. Pass a file or use the maze below. Walls are '#'.
+struct Grid {
+    rows: List[Str]
+    width: Int
+    start: Int
+    goal: Int
+
+    // With four-way steps this never overestimates the distance left.
+    fn distance(self, p: Int) -> Int {
+        return abs(p % self.width - self.goal % self.width) +
+            abs(p / self.width - self.goal / self.width)
+    }
+}
+
+struct MapError {
+    why: Str
+    fn text(self) -> Str = self.why.copy()
+}
+
+fn grid(text: Str) -> Grid ! MapError {
+    let rows = text.lines()
+    if rows.is_empty() { fail MapError(why: "empty map") }
+    let width = rows[0].len()
+    var start = -1
+    var goal = -1
+    for y, row in rows {
+        if row.len() != width { fail MapError(why: "row {y + 1} has a different width") }
+        for x in 0..width {
+            let c = row[x]
+            if c == 'S' {
+                if start >= 0 { fail MapError(why: "two starts") }
+                start = y * width + x
+            } else if c == 'G' {
+                if goal >= 0 { fail MapError(why: "two goals") }
+                goal = y * width + x
+            } else if c != '#' and c != '.' and c != ' ' {
+                fail MapError(why: "unknown tile at row {y + 1}, column {x + 1}")
+            }
+        }
+    }
+    if start < 0 or goal < 0 { fail MapError(why: "mark the start S and the goal G") }
+    return Grid(rows: take rows, width: width, start: start, goal: goal)
+}
+
+fn route(map: Grid) -> List[Int]? {
+    let w = map.width
+    let size = map.rows.len() * w
+    var cost = List.filled(size, size)
+    var previous = List.filled(size, -1)
+    var open = [map.start]
+    cost[map.start] = 0
+    while not open.is_empty() {
+        // A short list keeps the priority queue easy to inspect.
+        var best = 0
+        for i, point in open {
+            let other = open[best]
+            if cost[point] + map.distance(point) < cost[other] + map.distance(other) {
+                best = i
+            }
+        }
+        let here = open.remove(best)
+        if here == map.goal {
+            var path: List[Int] = []
+            var p = here
+            while p != -1 {
+                path.push(p)
+                p = previous[p]
+            }
+            path.reverse()
+            return take path
+        }
+        for next in [here - w, here + w, here - 1, here + 1] {
+            if next < 0 or next >= size { continue }
+            if abs(next % w - here % w) + abs(next / w - here / w) != 1 { continue }
+            if map.rows[next / w][next % w] == '#' { continue }
+            let steps = cost[here] + 1
+            if steps >= cost[next] { continue }
+            cost[next] = steps
+            previous[next] = here
+            if not open.contains(next) { open.push(next) }
+        }
+    }
+    return none
+}
+
+fn main() ! IoError {
+    let files = args()
+    var text = "S..#...\n.#.#.#.\n.#...#G\n.#####.\n......."
+    if let file = files.first() { text = try read_file(file) }
+    let map = grid(text) else (err) {
+        print_err(err)
+        exit(2)
+        return
+    }
+    let path = route(map) else {
+        print("No route")
+        return
+    }
+    var marked = List.filled(map.rows.len() * map.width, false)
+    for point in path { marked[point] = true }
+    for y, row in map.rows {
+        var line = ""
+        for x in 0..map.width {
+            let p = y * map.width + x
+            if p != map.start and p != map.goal and marked[p] {
+                line += "*"
+            } else {
+                line.push_byte(row[x])
+            }
+        }
+        print(line)
+    }
+    print("{path.len() - 1} steps")
+}
+
+test "a detour and a blocked map" {
+    let maze = grid("S#G\n...") else trap("valid maze")
+    let path = route(maze) else trap("missing path")
+    assert path == [0, 3, 4, 5, 2]
+    let blocked = grid("##S\nG##") else trap("valid maze")
+    assert route(blocked) == none
+}

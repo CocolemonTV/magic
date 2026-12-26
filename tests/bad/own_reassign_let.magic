@@ -1,0 +1,6 @@
+// bad: 4 price
+fn main() {
+    let price = 10
+    price = 20
+    print(price)
+}

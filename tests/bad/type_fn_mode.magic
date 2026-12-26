@@ -1,0 +1,11 @@
+// bad: 9 mut
+fn inc(mut x: Int) -> Int {
+    x += 1
+    return x
+}
+fn value(x: Int) -> Int = x
+
+fn main() {
+    let f: fn(Int) -> Int = inc
+    print(f(3))
+}

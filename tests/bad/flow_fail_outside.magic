@@ -1,0 +1,6 @@
+// bad: 5 fail
+enum Problem { Empty }
+
+fn main() {
+    fail Problem.Empty
+}

@@ -1,0 +1,4 @@
+// bad: 3 brace
+fn main() {
+    print("hi }")
+}

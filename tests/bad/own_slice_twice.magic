@@ -1,0 +1,6 @@
+// bad: 4 copy
+fn main() {
+    let word = "times"
+    let mid = word[1..4][1..2]
+    print(mid)
+}

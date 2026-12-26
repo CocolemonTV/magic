@@ -1,0 +1,7 @@
+// bad: 5 source
+fn main() {
+    let source = ["a": 1]
+    var target: Map[Str, Int] = [:]
+    target = source
+    print(target)
+}

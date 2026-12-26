@@ -1,0 +1,4 @@
+// bad: 3 byte
+fn main() {
+    print('hello')
+}

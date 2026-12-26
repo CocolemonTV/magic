@@ -1,0 +1,6 @@
+// bad: 2 letter
+const MaxCount = 1
+
+fn main() {
+    print(1)
+}

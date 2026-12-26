@@ -1,0 +1,9 @@
+// bad: 3 word
+fn echo(mut word: Str) -> Str {
+    return word
+}
+
+fn main() {
+    var word = "tea"
+    print(echo(mut word))
+}

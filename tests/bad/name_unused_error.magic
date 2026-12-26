@@ -1,0 +1,5 @@
+// bad: 3 problem
+fn main() {
+    let text = read_file("x") else (problem) { "?" }
+    print(text)
+}

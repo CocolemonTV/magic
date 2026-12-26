@@ -1,0 +1,5 @@
+// bad: 3 Str
+fn main() {
+    let text = read_line() else 0
+    print(text)
+}

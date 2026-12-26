@@ -1,0 +1,7 @@
+// bad: 5 take
+fn main() {
+    var words: List[Str] = []
+    let word = "a"
+    words.push(word)
+    print(words)
+}

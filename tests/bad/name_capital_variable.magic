@@ -1,0 +1,4 @@
+// bad: 3 small
+fn main() {
+    for Price in [2] { print(Price) }
+}

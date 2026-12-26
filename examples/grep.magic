@@ -1,0 +1,53 @@
+// Search for plain text. Try grep.magic -i -n hello examples/hello.magic
+fn usage() {
+    print_err("usage: grep [-i] [-n] [-v] [-c] [--] text [file ...]")
+    print_err("-i ignore case, -n number lines, -v invert, -c count only")
+    exit(2)
+}
+
+fn search(text: Str, needle: Str, prefix: Str, flags: List[Str]) -> Int {
+    let fold = flags.contains("-i")
+    let invert = flags.contains("-v")
+    let numbers = flags.contains("-n")
+    let count_only = flags.contains("-c")
+    var hits = 0
+    for i, line in text.lines() {
+        let found = if fold { line.lower().contains(needle) } else { line.contains(needle) }
+        if found == invert { continue }
+        hits += 1
+        if count_only { continue }
+        write(prefix)
+        if numbers { write("{i + 1}:") }
+        print(line)
+    }
+    if count_only { print("{prefix}{hits}") }
+    return hits
+}
+
+fn main() ! IoError {
+    let words = args()
+    let known = ["-i", "-n", "-v", "-c"]
+    // Stop at the first non-flag. A search for "-x" needs no escaping.
+    var start = 0
+    while start < words.len() and known.contains(words[start]) { start += 1 }
+    let flags = words[0..start].copy()
+    if start < words.len() and words[start] == "--" { start += 1 }
+    if start == words.len() {
+        usage()
+        return
+    }
+    var needle = words[start].copy()
+    if flags.contains("-i") { needle = needle.lower() }
+    let first_file = start + 1
+    var hits = 0
+    if first_file == words.len() {
+        hits = search(read_all(), needle, "", flags)
+    }
+    for index in first_file..words.len() {
+        let file = words[index].copy()
+        let prefix = if words.len() - first_file > 1 { file + ":" } else { "" }
+        let text = if file == "-" { read_all() } else { try read_file(file) }
+        hits += search(text, needle, prefix, flags)
+    }
+    if hits == 0 { exit(1) }
+}

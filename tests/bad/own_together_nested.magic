@@ -1,0 +1,13 @@
+// bad: 11 names
+fn reset(mut words: List[Str]) -> Int {
+    words.clear()
+    return 0
+}
+
+fn main() {
+    var names = ["a"]
+    together {
+        print(reset(mut names))
+        print(names[0])
+    }
+}

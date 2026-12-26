@@ -1,0 +1,10 @@
+// Try passing a name after the file name.
+fn main() {
+    let names = args()
+    let who = names.join(" ")
+    if who.is_empty() {
+        print("Hello, world!")
+    } else {
+        print("Hello, {who}!")
+    }
+}

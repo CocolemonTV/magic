@@ -1,0 +1,6 @@
+// A program starts in main. Interpolate a name with braces.
+fn main() {
+    let name = "Magic"
+    print("Hello, {name}!")
+}
+// Prints Hello, Magic!

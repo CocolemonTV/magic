@@ -1,0 +1,4 @@
+// bad: 3 spare
+fn main() {
+    let spare = 1
+}

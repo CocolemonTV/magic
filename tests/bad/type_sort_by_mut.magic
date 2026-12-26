@@ -1,0 +1,8 @@
+// bad: 6 mut
+fn less(mut a: Int, b: Int) -> Bool = a < b
+
+fn main() {
+    var xs = [2, 1]
+    xs.sort_by(less)
+    print(xs)
+}

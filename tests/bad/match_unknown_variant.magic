@@ -1,0 +1,13 @@
+// bad: 10 Green
+enum Color {
+    Red
+    Blue
+}
+
+fn main() {
+    let color = Color.Red
+    match color {
+        .Green => print("green")
+        _ => print("other")
+    }
+}

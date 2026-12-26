@@ -1,0 +1,8 @@
+// bad: 3 copy
+fn prefix(s: Str) -> Str {
+    return s[0..1]
+}
+
+fn main() {
+    print(prefix("cat"))
+}

@@ -1,0 +1,66 @@
+// Follow a glider across a torus. Pass the number of steps, for example 12.
+const width = 20
+const height = 10
+
+fn cell(x: Int, y: Int) -> Int {
+    return ((y + height) % height) * width + (x + width) % width
+}
+
+fn step(board: List[Bool]) -> List[Bool] {
+    var next: List[Bool] = []
+    for y in 0..height {
+        for x in 0..width {
+            var neighbors = 0
+            for row in (y - 1)..=(y + 1) {
+                for col in (x - 1)..=(x + 1) {
+                    if col == x and row == y { continue }
+                    if board[cell(col, row)] { neighbors += 1 }
+                }
+            }
+            next.push(neighbors == 3 or (neighbors == 2 and board[cell(x, y)]))
+        }
+    }
+    return next
+}
+
+fn show(board: List[Bool]) {
+    for y in 0..height {
+        var line = ""
+        for x in 0..width {
+            if board[cell(x, y)] { line += "#" } else { line += "." }
+        }
+        print(line)
+    }
+}
+
+fn main() {
+    let words = args()
+    var steps = 8
+    if let arg = words.first() { steps = arg.to_int() else -1 }
+    if steps < 0 or words.len() > 1 {
+        print_err("usage: life [nonnegative step count]")
+        exit(2)
+    }
+    var board = List.filled(width * height, false)
+    for index in [1, width + 2, width * 2, width * 2 + 1, width * 2 + 2] {
+        board[index] = true
+    }
+    print("Step 0")
+    show(board)
+    for i in 0..steps {
+        board = step(board)
+        print("Step {i + 1}")
+        show(board)
+    }
+}
+
+test "a blinker crosses the left edge and returns" {
+    var board = List.filled(width * height, false)
+    board[cell(-1, 0)] = true
+    board[cell(0, 0)] = true
+    board[cell(1, 0)] = true
+    let next = step(board)
+    assert next[cell(0, -1)]
+    assert not next[cell(1, 0)]
+    assert step(next) == board
+}

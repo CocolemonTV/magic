@@ -1,0 +1,5 @@
+// bad: 4 optional
+fn main() {
+    var xs: List[Int?] = [1]
+    _ = xs.pop()
+}

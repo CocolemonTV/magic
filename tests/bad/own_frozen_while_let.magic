@@ -1,0 +1,9 @@
+// bad: 5 names
+fn main() {
+    var names = ["Ann"]
+    while let name = names.first() {
+        names.clear()
+        print(name)
+        break
+    }
+}

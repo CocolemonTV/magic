@@ -1,0 +1,7 @@
+// bad: 3 answer
+fn answer() -> Int = 1
+fn answer() -> Int = 2
+
+fn main() {
+    print(answer())
+}

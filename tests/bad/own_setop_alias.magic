@@ -1,0 +1,6 @@
+// bad: 4 text
+fn main() {
+    var text = "hello"
+    text += text.trim()
+    print(text)
+}

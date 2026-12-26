@@ -1,0 +1,4 @@
+// bad: 3 try
+fn main() {
+    write_file("log", "ok")
+}

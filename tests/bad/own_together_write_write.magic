@@ -1,0 +1,8 @@
+// bad: 6 word
+fn main() {
+    var word = "a"
+    together {
+        word.clear()
+        word.push("b")
+    }
+}

@@ -1,0 +1,11 @@
+// bad: 6 word
+fn consume(take text: Str) { print(text) }
+fn run(flag: Bool) {
+    let word = "tea"
+    if flag { consume(take word) }
+    print(word)
+}
+
+fn main() {
+    run(true)
+}

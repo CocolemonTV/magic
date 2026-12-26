@@ -1,0 +1,10 @@
+// bad: 7 word
+fn consume(take text: Str) { print(text) }
+
+fn main() {
+    var word = read_all()
+    for i in 0..3 {
+        consume(take word)
+        if i == 1 { word = "again" }
+    }
+}

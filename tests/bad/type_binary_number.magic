@@ -1,0 +1,6 @@
+// bad: 5 Int
+fn main() {
+    let a: Int = 1
+    let b: I32 = 2
+    print(a + b)
+}

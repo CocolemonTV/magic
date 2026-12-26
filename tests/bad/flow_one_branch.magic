@@ -1,0 +1,6 @@
+// bad: 2 return
+fn answer(ok: Bool) -> Int { if ok { return 1 } }
+
+fn main() {
+    print(answer(true))
+}

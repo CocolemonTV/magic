@@ -1,0 +1,9 @@
+// bad: 8 field
+struct Point {
+    x: Int
+    y: Int
+}
+
+fn main() {
+    print(Point(1, 2))
+}

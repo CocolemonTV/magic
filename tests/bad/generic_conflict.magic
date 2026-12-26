@@ -1,0 +1,6 @@
+// bad: 5 Int
+fn same[T](a: T, b: T) -> Bool = a == b
+
+fn main() {
+    print(same(1, true))
+}

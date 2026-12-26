@@ -1,0 +1,9 @@
+// bad: 5 counts
+fn main() {
+    var counts = ["a": 1]
+    for key, mut count in counts {
+        _ = counts.remove("a")
+        print(key)
+        count += 1
+    }
+}

@@ -1,0 +1,12 @@
+// bad: 5 self
+struct Item {
+    name: Str
+    fn reset(self) {
+        self.name = ""
+    }
+}
+
+fn main() {
+    let item = Item(name: "x")
+    item.reset()
+}

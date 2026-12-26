@@ -1,0 +1,9 @@
+// bad: 8 word
+fn consume(take text: Str) { print(text) }
+fn clear(mut text: Str) { text.clear() }
+
+fn main() {
+    var word = read_all()
+    consume(take word)
+    clear(mut word)
+}

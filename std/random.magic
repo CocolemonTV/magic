@@ -1,0 +1,67 @@
+// SplitMix64 for repeatable games and simulations.
+pub struct Random {
+    seed: U64
+
+    pub fn next(mut self) -> U64 {
+        self.seed = self.seed +% 0x9e3779b97f4a7c15
+        var x = self.seed
+        x = (x ^ (x >> 30)) *% 0xbf58476d1ce4e5b9
+        x = (x ^ (x >> 27)) *% 0x94d049bb133111eb
+        return x ^ (x >> 31)
+    }
+
+    /// Uniform in 0..n. The bound must be positive.
+    pub fn below(mut self, n: Int) -> Int {
+        assert n > 0
+        let bound = U64(n)
+        // Discard the short block so each remainder occurs equally often.
+        let skip = (U64(0) -% bound) % bound
+        var x = self.next()
+        while x < skip { x = self.next() }
+        return Int(x % bound)
+    }
+
+    /// A fraction from zero up to (but never including) one.
+    pub fn float(mut self) -> Float {
+        return Float(self.next() >> 11) / 9007199254740992.0
+    }
+
+    pub fn pick_index[T](mut self, items: List[T]) -> Int? {
+        if items.is_empty() { return none }
+        return self.below(items.len())
+    }
+
+    pub fn shuffle[T](mut self, mut items: List[T]) {
+        var left = items.len()
+        while left > 1 {
+            let choice = self.below(left)
+            left -= 1
+            items.swap(left, choice)
+        }
+    }
+}
+
+test "a seed fixes the sequence" {
+    var rng = Random(seed: 0)
+    assert rng.next() == 0xe220a8397b1dcdaf
+    assert rng.next() == 0x6e789e6aa1b965f4
+    for _ in 0..100 {
+        let die = rng.below(6)
+        assert die >= 0 and die < 6
+        let part = rng.float()
+        assert part >= 0.0 and part < 1.0
+    }
+}
+
+test "pick and shuffle" {
+    var rng = Random(seed: 7)
+    var deck: List[Str] = []
+    assert rng.pick_index(deck) == none
+    deck.push("a")
+    assert (rng.pick_index(deck) else -1) == 0
+    deck.push("b")
+    deck.push("c")
+    rng.shuffle(mut deck)
+    deck.sort()
+    assert deck == ["a", "b", "c"]
+}

@@ -1,0 +1,7 @@
+// bad: 6 optional
+fn maybe[T](x: T) -> T? = x
+
+fn main() {
+    let value: Int? = 1
+    print(maybe(value))
+}

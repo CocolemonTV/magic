@@ -1,0 +1,9 @@
+// bad: 8 book
+struct Book { title: Str }
+
+fn main() {
+    let book = Book(title: "Sea")
+    let other = take book
+    print(other)
+    print(book.title)
+}

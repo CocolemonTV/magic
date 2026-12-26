@@ -1,0 +1,5 @@
+// bad: 3 U16
+fn main() {
+    let n: U16 = -1
+    print(n)
+}

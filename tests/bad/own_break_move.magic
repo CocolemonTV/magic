@@ -1,0 +1,11 @@
+// bad: 10 word
+fn consume(take text: Str) { print(text) }
+
+fn main() {
+    let word = read_all()
+    for _ in 0..2 {
+        consume(take word)
+        break
+    }
+    print(word)
+}

@@ -1,0 +1,8 @@
+// bad: 6 title
+struct Book { title: Str }
+
+fn main() {
+    let title = "Sky"
+    let book = Book(title: title)
+    print(book)
+}

@@ -1,0 +1,10 @@
+// bad: 8 list
+fn bump(mut x: Int) { x += 1 }
+
+fn main() {
+    var list = [1, 2]
+    together {
+        bump(mut list[0])
+        bump(mut list[1])
+    }
+}

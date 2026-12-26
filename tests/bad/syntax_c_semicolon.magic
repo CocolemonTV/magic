@@ -1,0 +1,4 @@
+// bad: 3 semicolon
+fn main() {
+    print(1);
+}

@@ -1,0 +1,6 @@
+// bad: 2 time
+use time
+
+fn main() {
+    print("hello")
+}

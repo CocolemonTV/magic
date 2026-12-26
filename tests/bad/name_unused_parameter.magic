@@ -1,0 +1,6 @@
+// bad: 2 extra
+fn first(n: Int, extra: Int) -> Int = n
+
+fn main() {
+    print(first(1, 2))
+}

@@ -1,0 +1,51 @@
+// A task per line in todo.txt. Try: todo.magic add water the plants
+const file = "todo.txt"
+
+fn load_tasks() -> List[Str] ! IoError {
+    let text = read_file(file) else (err) {
+        match err {
+            .NotFound(_) => ""
+            _ => fail err.copy()
+        }
+    }
+    return text.lines()
+}
+
+fn save(tasks: List[Str]) ! IoError {
+    let text = if tasks.is_empty() { "" } else { tasks.join("\n") + "\n" }
+    try write_file(file, text)
+}
+
+fn main() ! IoError {
+    let words = args()
+    var tasks = try load_tasks()
+    if words.is_empty() or words == ["list"] {
+        for i, task in tasks { print("{i + 1}. {task}") }
+        if tasks.is_empty() { print("All done!") }
+        return
+    }
+    if words[0] == "add" and words.len() > 1 {
+        let task = words[1..words.len()].join(" ")
+        if task.trim().is_empty() or task.contains("\n") or task.contains("\r") {
+            print_err("Give the task a name on one line.")
+            exit(2)
+        }
+        tasks.push(take task)
+        try save(tasks)
+        print("Added task {tasks.len()}.")
+        return
+    }
+    if words[0] == "done" and words.len() == 2 {
+        let n = words[1].to_int() else 0
+        if n < 1 or n > tasks.len() {
+            print_err("No such task. Run todo list to see the numbers.")
+            exit(2)
+        }
+        let finished = tasks.remove(n - 1)
+        try save(tasks)
+        print("Done: {finished}")
+        return
+    }
+    print_err("usage: todo list | add text | done number")
+    exit(2)
+}

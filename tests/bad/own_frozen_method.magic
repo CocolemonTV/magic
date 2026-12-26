@@ -1,0 +1,13 @@
+// bad: 10 queue
+struct Queue {
+    items: List[Str]
+    fn reset(mut self) { self.items.clear() }
+}
+
+fn main() {
+    var queue = Queue(items: ["a"])
+    for word in queue.items {
+        queue.reset()
+        print(word)
+    }
+}

@@ -1,0 +1,6 @@
+// bad: 4 Str
+fn main() {
+    var s = "abc"
+    s -= "c"
+    print(s)
+}

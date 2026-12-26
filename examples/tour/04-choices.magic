@@ -1,0 +1,7 @@
+// An if can give you a value.
+fn main() {
+    let hour = 9
+    let greeting = if hour < 12 { "Good morning" } else { "Good afternoon" }
+    print(greeting)
+}
+// Prints Good morning

@@ -1,0 +1,7 @@
+// bad: 4 together
+fn main() {
+    together {
+        write_file("log", "ok")
+        print("go")
+    }
+}

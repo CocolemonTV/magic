@@ -1,0 +1,9 @@
+// bad: 6 Int
+fn main() {
+    let flag = true
+    let n: Int = match flag {
+        true => 1
+        false => "no"
+    }
+    print(n)
+}

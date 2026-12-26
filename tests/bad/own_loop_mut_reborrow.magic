@@ -1,0 +1,10 @@
+// bad: 6 row
+fn main() {
+    var rows = [["oak"]]
+    for mut row in rows {
+        if let word = row.first() {
+            row.clear()
+            print(word)
+        }
+    }
+}

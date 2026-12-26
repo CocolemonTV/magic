@@ -1,0 +1,8 @@
+// bad: 6 take
+struct Book { title: Str }
+
+fn main() {
+    let books = [Book(title: "A")]
+    let title = take books[0].title
+    print(title)
+}

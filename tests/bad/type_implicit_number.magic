@@ -1,0 +1,6 @@
+// bad: 4 Int
+fn main() {
+    let small: U8 = 2
+    let n: Int = small
+    print(n)
+}

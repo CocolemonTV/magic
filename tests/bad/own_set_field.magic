@@ -1,0 +1,9 @@
+// bad: 7 word
+struct Label { text: Str }
+
+fn main() {
+    var label = Label(text: "old")
+    let word = "new"
+    label.text = word
+    print(label)
+}

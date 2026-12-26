@@ -1,0 +1,10 @@
+// bad: 7 puts
+extern fn puts(s: Str) -> I32
+fn size(s: Str) -> I32 = I32(s.len())
+
+fn main() {
+    wild {
+        let f: fn(Str) -> I32 = puts
+        print(f("hi"))
+    }
+}

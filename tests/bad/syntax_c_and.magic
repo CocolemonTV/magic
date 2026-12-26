@@ -1,0 +1,4 @@
+// bad: 3 and
+fn main() {
+    if true && false { print(1) }
+}

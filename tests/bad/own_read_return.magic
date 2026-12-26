@@ -1,0 +1,8 @@
+// bad: 3 word
+fn echo(word: Str) -> Str {
+    return word
+}
+
+fn main() {
+    print(echo("tea"))
+}

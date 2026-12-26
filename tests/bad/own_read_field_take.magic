@@ -1,0 +1,9 @@
+// bad: 4 take
+struct Book { title: Str }
+fn title(b: Book) -> Str {
+    return take b.title
+}
+
+fn main() {
+    print(title(Book(title: "Sea")))
+}

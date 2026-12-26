@@ -1,0 +1,7 @@
+// bad: 5 copy
+fn main() {
+    let words = ["x"]
+    let fallback = read_all()
+    let chosen = words.first() else fallback
+    print(chosen)
+}

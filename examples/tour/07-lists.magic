@@ -1,0 +1,8 @@
+// Build a list, sort it and join the words.
+fn main() {
+    var colors = ["red", "blue"]
+    colors.push("green")
+    colors.sort()
+    print(colors.join(", "))
+}
+// Prints blue, green, red

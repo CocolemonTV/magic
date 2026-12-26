@@ -1,0 +1,6 @@
+// bad: 2 return
+fn number(b: Bool) -> Int { match b { true | false => print(b) } }
+
+fn main() {
+    print(number(false))
+}

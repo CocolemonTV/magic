@@ -1,0 +1,10 @@
+// bad: 9 copy
+struct Ticket {
+    id: Int
+    fn drop(mut self) { print(self.id) }
+}
+
+fn main() {
+    let ticket: Ticket? = Ticket(id: 7)
+    print(ticket.copy())
+}

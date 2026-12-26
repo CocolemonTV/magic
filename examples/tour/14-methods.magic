@@ -1,0 +1,13 @@
+// A method reads its receiver through self.
+struct Box {
+    width: Int
+    height: Int
+
+    fn area(self) -> Int = self.width * self.height
+}
+
+fn main() {
+    let tile = Box(width: 3, height: 5)
+    print(tile.area())
+}
+// Prints 15

@@ -1,0 +1,4 @@
+// bad: 3 calculate
+fn main() {
+    calculate(1)
+}

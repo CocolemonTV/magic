@@ -1,0 +1,7 @@
+// bad: 6 take
+fn consume(take text: Str) { print(text) }
+
+fn main() {
+    let word = "x"
+    consume(word)
+}

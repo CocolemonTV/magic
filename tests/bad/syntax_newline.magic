@@ -1,0 +1,6 @@
+// bad: 4 else
+fn main() {
+    let text = read_line()
+        else "?"
+    print(text)
+}

@@ -1,0 +1,6 @@
+// bad: 3 var
+fn main() {
+    let mut n = 0
+    n += 1
+    print(n)
+}

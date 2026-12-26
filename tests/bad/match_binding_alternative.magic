@@ -1,0 +1,12 @@
+// bad: 10 value
+enum Packet {
+    First(n: Int)
+    Last(n: Int)
+}
+
+fn main() {
+    let packet = Packet.First(1)
+    match packet {
+        .First(value) | .Last(value) => print(value)
+    }
+}

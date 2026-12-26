@@ -1,0 +1,6 @@
+// bad: 4 name
+fn main() {
+    let name = "Jo"
+    let group = [name]
+    print(group)
+}

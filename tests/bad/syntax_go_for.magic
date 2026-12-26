@@ -1,0 +1,5 @@
+// bad: 4 in
+fn main() {
+    let running = true
+    for running { break }
+}

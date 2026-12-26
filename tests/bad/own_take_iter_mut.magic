@@ -1,0 +1,9 @@
+// bad: 7 word
+fn consume(take text: Str) { print(text) }
+
+fn main() {
+    var words = ["tea"]
+    for mut word in words {
+        consume(take word)
+    }
+}

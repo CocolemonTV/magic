@@ -1,0 +1,9 @@
+// bad: 4 drop
+struct Ticket {
+    id: Int
+    fn drop(mut self) ! IoError { print(self.id) }
+}
+
+fn main() {
+    print(Ticket(id: 7))
+}

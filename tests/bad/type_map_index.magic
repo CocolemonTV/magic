@@ -1,0 +1,5 @@
+// bad: 4 Str
+fn main() {
+    let counts = ["a": 1]
+    print(counts[1])
+}

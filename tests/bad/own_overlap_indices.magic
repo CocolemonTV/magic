@@ -1,0 +1,10 @@
+// bad: 9 xs
+fn bump(mut a: Int, mut b: Int) {
+    a += 1
+    b += 2
+}
+
+fn main() {
+    var xs = [1, 2]
+    bump(mut xs[0], mut xs[1])
+}

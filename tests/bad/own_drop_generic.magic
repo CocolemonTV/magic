@@ -1,0 +1,11 @@
+// bad: 6 copy
+struct Ticket {
+    id: Int
+    fn drop(mut self) { print(self.id) }
+}
+fn duplicate[T](item: T) -> T = item.copy()
+
+fn main() {
+    let ticket = Ticket(id: 7)
+    print(duplicate(ticket))
+}

@@ -1,0 +1,5 @@
+// bad: 4 optional
+fn main() {
+    let n = 1
+    if let value = n { print(value) }
+}

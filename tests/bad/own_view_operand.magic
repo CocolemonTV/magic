@@ -1,0 +1,10 @@
+// bad: 9 text
+fn reset(mut x: Str) -> Str {
+    x.clear()
+    return "!"
+}
+
+fn main() {
+    var text = "abc"
+    print(text + reset(mut text))
+}

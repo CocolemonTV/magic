@@ -1,0 +1,73 @@
+// Standard alphabet with '=' padding. The input may contain any bytes.
+const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+pub fn encode(data: Str) -> Str {
+    var result = ""
+    var bits = 0
+    var count = 0
+    for byte in data {
+        bits = (bits << 8) | Int(byte)
+        count += 8
+        while count >= 6 {
+            count -= 6
+            result.push_byte(alphabet[bits >> count])
+            bits = bits & ((1 << count) - 1)
+        }
+    }
+    if count > 0 {
+        result.push_byte(alphabet[bits << (6 - count)])
+        while result.len() % 4 != 0 { result += "=" }
+    }
+    return result
+}
+
+fn digit(c: U8) -> Int? {
+    if c >= 'A' and c <= 'Z' { return Int(c - 'A') }
+    if c >= 'a' and c <= 'z' { return Int(c - 'a') + 26 }
+    if c >= '0' and c <= '9' { return Int(c - '0') + 52 }
+    if c == '+' { return 62 }
+    if c == '/' { return 63 }
+    return none
+}
+
+/// Reject misplaced padding and nonzero spare bits.
+pub fn decode(data: Str) -> Str? {
+    if data.len() % 4 != 0 { return none }
+    var end = data.len()
+    if data.ends_with("=") { end -= 1 }
+    if data.ends_with("==") { end -= 1 }
+    var result = ""
+    var bits = 0
+    var count = 0
+    for i in 0..end {
+        let value = digit(data[i]) else return none
+        bits = (bits << 6) | value
+        count += 6
+        if count >= 8 {
+            count -= 8
+            result.push_byte(U8(bits >> count))
+            bits = bits & ((1 << count) - 1)
+        }
+    }
+    if bits != 0 { return none }
+    return take result
+}
+
+test "whole bytes and padding" {
+    assert encode("") == ""
+    assert encode("f") == "Zg=="
+    assert encode("fo") == "Zm8="
+    assert encode("foobar") == "Zm9vYmFy"
+    assert (decode("Zm9vYg==") else "") == "foob"
+    var bytes = ""
+    for i in 0..256 { bytes.push_byte(U8(i)) }
+    assert (decode(encode(bytes)) else "") == bytes
+}
+
+test "invalid base64" {
+    assert decode("Zg") == none
+    assert decode("Zh==") == none
+    assert decode("A===") == none
+    assert decode("ab=c") == none
+    assert decode("ab c") == none
+}

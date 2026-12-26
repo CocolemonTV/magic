@@ -1,0 +1,10 @@
+// bad: 5 value
+fn send[T](take value: T) {
+    let first = take value
+    print(first)
+    print(value)
+}
+
+fn main() {
+    send("tea")
+}

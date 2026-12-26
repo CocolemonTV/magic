@@ -1,0 +1,8 @@
+// bad: 7 text
+fn append(mut a: Str, b: Str) { a.push(b) }
+
+fn main() {
+    let apply: fn(mut Str, Str) -> () = append
+    var text = "a"
+    apply(mut text, text)
+}

@@ -1,0 +1,6 @@
+// bad: 5 weight
+struct Point { x: Int }
+
+fn main() {
+    print(Point(x: 1, weight: 2))
+}

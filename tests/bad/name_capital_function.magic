@@ -1,0 +1,6 @@
+// bad: 2 small
+fn Start() { print("hi") }
+
+fn main() {
+    print(1)
+}

@@ -1,0 +1,6 @@
+// bad: 4 Int
+fn main() {
+    var xs = [1]
+    xs[0] = false
+    print(xs)
+}

@@ -1,0 +1,8 @@
+// bad: 5 Bool
+fn main() {
+    let flag = true
+    match flag {
+        1 => print("yes")
+        _ => print("no")
+    }
+}

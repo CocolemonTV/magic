@@ -1,0 +1,6 @@
+// bad: 2 missingfile
+use missingfile
+
+fn main() {
+    print(missingfile.format(0))
+}

@@ -1,0 +1,10 @@
+// bad: 7 key
+fn consume(take text: Str) { print(text) }
+
+fn main() {
+    let m = ["tea": 1]
+    for key, count in m {
+        consume(take key)
+        print(count)
+    }
+}

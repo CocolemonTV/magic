@@ -1,0 +1,11 @@
+// bad: 6 word
+fn empty(take s: Str) -> Bool = s.is_empty()
+fn run(flag: Bool) {
+    let word = "tea"
+    if flag and empty(take word) { print("empty") }
+    print(word)
+}
+
+fn main() {
+    run(true)
+}

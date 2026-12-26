@@ -1,0 +1,4 @@
+// bad: 3 continue
+fn main() {
+    continue
+}

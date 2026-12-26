@@ -1,0 +1,8 @@
+// bad: 6 names
+fn last(take words: List[Str]) -> Str = words.remove(0)
+
+fn main() {
+    var names = ["a"]
+    names[0] = last(take names)
+    print(names)
+}

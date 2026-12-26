@@ -1,0 +1,71 @@
+// Keep money in whole cents. A declined payment leaves the balance alone.
+enum Entry {
+    Deposit(cents: Int)
+    Payment(cents: Int)
+}
+
+enum Declined {
+    BadAmount
+    Short(by: Int)
+    TooLarge
+
+    fn text(self) -> Str {
+        return match self {
+            .BadAmount => "amount must be positive"
+            .Short(by) => "short by {by} cents"
+            .TooLarge => "balance limit exceeded"
+        }
+    }
+}
+
+struct Account {
+    balance: Int = 0
+
+    fn post(mut self, entry: Entry) ! Declined {
+        match entry {
+            .Deposit(amount) => {
+                if amount <= 0 { fail Declined.BadAmount }
+                if amount > 9223372036854775807 - self.balance { fail Declined.TooLarge }
+                self.balance += amount
+            }
+            .Payment(cost) => {
+                if cost <= 0 { fail Declined.BadAmount }
+                if cost > self.balance { fail Declined.Short(cost - self.balance) }
+                self.balance -= cost
+            }
+        }
+    }
+}
+
+fn main() ! Declined {
+    var account = Account()
+    try account.post(Entry.Deposit(1200))
+    try account.post(Entry.Payment(425))
+    print("Balance: {account.balance} cents")
+}
+
+test "spend the last cent" {
+    var account = Account(balance: 10)
+    account.post(Entry.Payment(10)) else trap("payment declined")
+    assert account.balance == 0
+}
+
+test "a declined payment leaves no trace" {
+    var account = Account(balance: 50)
+    account.post(Entry.Payment(75)) else (reason) {
+        assert reason == Declined.Short(25)
+        assert account.balance == 50
+        return
+    }
+    trap("overdraft accepted")
+}
+
+test "a negative payment cannot create money" {
+    var account = Account()
+    account.post(Entry.Payment(-5)) else (reason) {
+        assert reason == Declined.BadAmount
+        assert account.balance == 0
+        return
+    }
+    trap("negative payment accepted")
+}

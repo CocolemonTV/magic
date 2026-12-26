@@ -1,0 +1,9 @@
+// bad: 8 Pair
+struct Pair[A, B] {
+    a: A
+    b: B
+}
+
+fn main() {
+    print(Pair[Int](a: 1, b: true))
+}

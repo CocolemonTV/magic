@@ -1,0 +1,10 @@
+// bad: 8 text
+fn size(take s: Str) -> Int = s.len()
+
+fn main() {
+    let text = "oak"
+    together {
+        print(size(take text))
+        print(text)
+    }
+}

@@ -1,0 +1,11 @@
+// Name each field when making a struct. Defaults fill the gaps.
+struct Point {
+    x: Int
+    y: Int = 0
+}
+
+fn main() {
+    let start = Point(x: 4)
+    print("{start.x}, {start.y}")
+}
+// Prints 4, 0

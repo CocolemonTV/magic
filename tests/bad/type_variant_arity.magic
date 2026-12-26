@@ -1,0 +1,9 @@
+// bad: 8 Rect
+enum Shape {
+    Rect(w: Int, h: Int)
+    Empty
+}
+
+fn main() {
+    print(Shape.Rect(1))
+}

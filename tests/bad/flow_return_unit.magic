@@ -1,0 +1,4 @@
+// bad: 3 Int
+fn main() {
+    return 1
+}

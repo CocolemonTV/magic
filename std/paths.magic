@@ -1,0 +1,61 @@
+// Slash-separated paths. Leave ".." alone because a link can change its meaning.
+fn end_of(path: Str) -> Int {
+    var end = path.len()
+    while end > 1 and path[end - 1] == '/' { end -= 1 }
+    return end
+}
+
+/// An absolute second path starts at the root.
+pub fn join(dir: Str, child: Str) -> Str {
+    if dir.is_empty() or child.starts_with("/") { return child.copy() }
+    if child.is_empty() { return dir.copy() }
+    let end = end_of(dir)
+    if end == 1 and dir[0] == '/' { return "/" + child }
+    return dir[0..end] + "/" + child
+}
+
+pub fn name(path: Str) -> Str {
+    let end = end_of(path)
+    var start = end
+    while start > 0 and path[start - 1] != '/' { start -= 1 }
+    return path[start..end].copy()
+}
+
+/// The last extension includes its dot. A leading dot alone marks a hidden file.
+pub fn ending(path: Str) -> Str {
+    let file = name(path)
+    var i = file.len()
+    while i > 1 {
+        i -= 1
+        if file[i] == '.' {
+            if i + 1 == file.len() { return "" }
+            return file[i..file.len()].copy()
+        }
+    }
+    return ""
+}
+
+pub fn parent(path: Str) -> Str {
+    var i = end_of(path)
+    while i > 0 and path[i - 1] != '/' { i -= 1 }
+    if i == 0 { return "." }
+    while i > 1 and path[i - 1] == '/' { i -= 1 }
+    return path[0..i].copy()
+}
+
+test "roots and repeated slashes" {
+    assert join("/", "tmp") == "/tmp"
+    assert join("tmp//", "file") == "tmp/file"
+    assert join("tmp", "/etc") == "/etc"
+    assert parent("/tmp//a/") == "/tmp"
+    assert parent("/") == "/"
+    assert parent("book") == "."
+    assert name("a/b///") == "b"
+    assert name("/") == ""
+}
+
+test "dots in names" {
+    assert ending("a.b/.config") == ""
+    assert ending("a.b/file") == ""
+    assert ending("archive.tar.gz") == ".gz"
+}

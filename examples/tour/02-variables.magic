@@ -1,0 +1,8 @@
+// A let stays fixed. A var can change.
+fn main() {
+    let price = 3
+    var coins = 10
+    coins -= price
+    print(coins)
+}
+// Prints 7

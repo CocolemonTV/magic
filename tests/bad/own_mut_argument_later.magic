@@ -1,0 +1,11 @@
+// bad: 10 names
+fn replace(mut x: Str, n: Int) { x.push("{n}") }
+fn grow(mut names: List[Str]) -> Int {
+    names.push("new")
+    return names.len()
+}
+
+fn main() {
+    var names = ["Ada"]
+    replace(mut names[0], grow(mut names))
+}

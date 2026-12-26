@@ -1,0 +1,5 @@
+// bad: 3 =
+fn main() {
+    var n: Int 0
+    print(n)
+}

@@ -1,0 +1,11 @@
+// bad: 10 drop
+struct Ticket {
+    id: Int
+    fn drop(mut self) { print(self.id) }
+}
+enum Packet { Entry(ticket: Ticket) }
+
+fn main() {
+    let packet = Packet.Entry(Ticket(id: 7))
+    match take packet { .Entry(ticket) => print(ticket) }
+}

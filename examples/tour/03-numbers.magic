@@ -1,0 +1,7 @@
+// Convert numbers explicitly when a fraction matters.
+fn main() {
+    let slices = 7
+    let guests = 2
+    print(Float(slices) / Float(guests))
+}
+// Prints 3.5

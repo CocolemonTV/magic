@@ -1,0 +1,6 @@
+// bad: 5 T
+fn empty[T]() -> List[T] = []
+
+fn main() {
+    print(empty())
+}

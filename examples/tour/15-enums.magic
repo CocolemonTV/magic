@@ -1,0 +1,14 @@
+// Match each possible shape of a value.
+enum Message {
+    Text(body: Str)
+    Quiet
+}
+
+fn main() {
+    let note = Message.Text("Dinner is ready")
+    match note {
+        .Text(body) => print(body)
+        .Quiet => print("No news")
+    }
+}
+// Prints Dinner is ready

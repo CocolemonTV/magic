@@ -1,0 +1,6 @@
+// bad: 4 U8
+fn main() {
+    let s = "hi"
+    let b: Str = s[0]
+    print(b)
+}

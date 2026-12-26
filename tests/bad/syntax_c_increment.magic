@@ -1,0 +1,6 @@
+// bad: 4 ++
+fn main() {
+    var n = 0
+    n++
+    print(n)
+}

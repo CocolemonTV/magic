@@ -1,0 +1,8 @@
+// bad: 5 notes
+fn main() {
+    var notes = [1: "x"]
+    if let name = notes.get(1) {
+        notes[1] = "y"
+        print(name)
+    }
+}

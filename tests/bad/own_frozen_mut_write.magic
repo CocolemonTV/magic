@@ -1,0 +1,8 @@
+// bad: 5 names
+fn main() {
+    var names = ["Ann"]
+    for mut name in names {
+        names[0] = "Bob"
+        print(name)
+    }
+}

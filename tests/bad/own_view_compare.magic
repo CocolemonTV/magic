@@ -1,0 +1,5 @@
+// bad: 4 names
+fn main() {
+    var names = ["Ada"]
+    print(names[0] == names.remove(0))
+}

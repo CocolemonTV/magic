@@ -1,0 +1,11 @@
+// Run the example with run, or check the assertion with test.
+fn double(n: Int) -> Int = n * 2
+
+test "doubling zero" {
+    assert double(0) == 0
+}
+
+fn main() {
+    print(double(6))
+}
+// Prints 12

@@ -1,0 +1,5 @@
+// bad: 3 U8
+fn main() {
+    let b: Int = 'A'
+    print(b)
+}

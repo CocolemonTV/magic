@@ -1,0 +1,11 @@
+// bad: 6 text
+fn run(flag: Bool) {
+    let text = "a"
+    let result = if flag { take text } else { "other" }
+    print(result)
+    print(text)
+}
+
+fn main() {
+    run(true)
+}

@@ -1,0 +1,6 @@
+// bad: 2 extern
+extern fn count(xs: List[Int]) -> Int
+
+fn main() {
+    print("ok")
+}

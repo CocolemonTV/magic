@@ -1,0 +1,8 @@
+// bad: 5 first
+fn main() {
+    together {
+        let first = abs(3)
+        print(first)
+    }
+    print(first)
+}

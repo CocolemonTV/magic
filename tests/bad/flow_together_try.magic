@@ -1,0 +1,8 @@
+// bad: 4 together
+fn main() ! IoError {
+    together {
+        let text = try read_file("log")
+        print("go")
+    }
+    print(text)
+}

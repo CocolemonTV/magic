@@ -1,0 +1,6 @@
+// bad: 4 take
+fn main() {
+    let names = [1: "Ana"]
+    let name = take names[1]
+    print(name)
+}

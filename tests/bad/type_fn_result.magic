@@ -1,0 +1,7 @@
+// bad: 5 Int
+fn positive(x: Int) -> Bool = x > 0
+
+fn main() {
+    let f: fn(Int) -> Int = positive
+    print(f(3))
+}

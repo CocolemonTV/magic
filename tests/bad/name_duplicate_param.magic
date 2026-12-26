@@ -1,0 +1,6 @@
+// bad: 2 size
+fn area(size: Int, size: Int) -> Int = size * size
+
+fn main() {
+    print(area(2, 3))
+}

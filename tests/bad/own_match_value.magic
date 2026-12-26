@@ -1,0 +1,9 @@
+// bad: 6 word
+fn main() {
+    let word = "oak"
+    let tree = match word.is_empty() {
+        true => "ash"
+        false => word
+    }
+    print(tree)
+}

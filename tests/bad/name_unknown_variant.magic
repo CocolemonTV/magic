@@ -1,0 +1,6 @@
+// bad: 5 Blue
+enum Color { Red }
+
+fn main() {
+    print(Color.Blue)
+}

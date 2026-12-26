@@ -1,0 +1,5 @@
+// bad: 4 match
+fn main() {
+    let n: Int? = none
+    match n { none => print("empty") }
+}

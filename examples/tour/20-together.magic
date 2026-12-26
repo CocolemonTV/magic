@@ -1,0 +1,16 @@
+// Both calls finish before their results are added.
+fn total(xs: List[Int]) -> Int {
+    var sum = 0
+    for x in xs { sum += x }
+    return sum
+}
+
+fn main() {
+    let numbers = [1, 2, 3, 4]
+    together {
+        let left = total(numbers[0..2])
+        let right = total(numbers[2..4])
+    }
+    print(left + right)
+}
+// Prints 10

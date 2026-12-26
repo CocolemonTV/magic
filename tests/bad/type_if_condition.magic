@@ -1,0 +1,4 @@
+// bad: 3 Bool
+fn main() {
+    if 1 { print("yes") }
+}

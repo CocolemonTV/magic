@@ -1,0 +1,4 @@
+// bad: 3 else
+fn main() {
+    print(if true { 1 })
+}

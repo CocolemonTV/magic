@@ -1,0 +1,6 @@
+// bad: 4 copy
+fn main() {
+    let words = ["x"]
+    let chosen = words.first() else return
+    print(chosen)
+}

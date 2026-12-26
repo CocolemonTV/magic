@@ -1,0 +1,11 @@
+// Both sides of the call show which value can change.
+fn refill(mut cups: Int) {
+    cups += 2
+}
+
+fn main() {
+    var left = 1
+    refill(mut left)
+    print(left)
+}
+// Prints 3

@@ -1,0 +1,4 @@
+// bad: 3 amount
+fn main() {
+    print(amount)
+}

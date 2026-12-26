@@ -1,0 +1,11 @@
+// A map remembers the first time each key appeared.
+fn main() {
+    var votes: Map[Str, Int] = [:]
+    for pet in ["cat", "dog", "cat"] {
+        votes[pet.copy()] = (votes.get(pet) else 0) + 1
+    }
+    for name, total in votes {
+        print("{name} got {total}")
+    }
+}
+// Prints cat got 2, then dog got 1

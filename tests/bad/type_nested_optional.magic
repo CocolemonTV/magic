@@ -1,0 +1,5 @@
+// bad: 3 optional
+fn main() {
+    let n: Int?? = none
+    print(n)
+}

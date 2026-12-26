@@ -1,0 +1,10 @@
+// bad: 8 body
+enum Message { Text(body: Str) }
+fn consume(take text: Str) { print(text) }
+
+fn main() {
+    let msg = Message.Text("hello")
+    match msg {
+        .Text(body) => consume(take body)
+    }
+}

@@ -1,0 +1,8 @@
+// bad: 3 Int
+fn answer() -> Int {
+    return false
+}
+
+fn main() {
+    print(answer())
+}

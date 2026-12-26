@@ -1,0 +1,59 @@
+pub struct Options {
+    flags: List[Str]
+    values: Map[Str, Str]
+    rest: List[Str]
+}
+
+pub struct Missing {
+    option: Str
+    pub fn text(self) -> Str = "expected a value after {self.option}"
+}
+
+/// Pass args() and the names that need a value, including their dashes.
+/// For example, parse(args(), ["-o", "--out"]). The last value wins.
+pub fn parse(words: List[Str], needs_value: List[Str]) -> Options ! Missing {
+    var out = Options(flags: [], values: [:], rest: [])
+    var options = true
+    var i = 0
+    while i < words.len() {
+        let word = words[i].copy()
+        i += 1
+        if not options or word == "-" or not word.starts_with("-") {
+            out.rest.push(take word)
+        } else if word == "--" {
+            options = false
+        } else if let split = word.find("=") {
+            out.values[word[0..split].copy()] = word[split + 1..word.len()].copy()
+        } else if needs_value.contains(word) {
+            if i == words.len() { fail Missing(option: take word) }
+            out.values[take word] = words[i].copy()
+            i += 1
+        } else {
+            out.flags.push(take word)
+        }
+    }
+    return out
+}
+
+test "separate values, attached values and literal dashes" {
+    let words = ["a", "-n", "-o", "file", "--tag=a=b", "-", "--", "-b"]
+    let opts = parse(words, ["-o"]) else trap("missing option")
+    assert opts.flags == ["-n"]
+    assert opts.values["-o"] == "file"
+    assert opts.values["--tag"] == "a=b"
+    assert opts.rest == ["a", "-", "-b"]
+}
+
+test "a missing value names the option" {
+    _ = parse(["-o"], ["-o"]) else (err) {
+        assert err.option == "-o"
+        return
+    }
+    trap("accepted a missing value")
+}
+
+test "the last value wins, even when it begins with a dash" {
+    let opts = parse(["-n=2", "-n", "-1"], ["-n"]) else trap("missing value")
+    assert opts.values["-n"] == "-1"
+    assert opts.flags.is_empty()
+}

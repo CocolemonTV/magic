@@ -1,0 +1,6 @@
+// bad: 2 return
+fn answer() -> Int { print("thinking") }
+
+fn main() {
+    print(answer())
+}

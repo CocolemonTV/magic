@@ -1,0 +1,8 @@
+// bad: 3 word
+fn reset(word: Str) {
+    word.clear()
+}
+
+fn main() {
+    reset("tea")
+}

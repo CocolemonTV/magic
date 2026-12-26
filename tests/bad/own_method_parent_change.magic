@@ -1,0 +1,11 @@
+// bad: 10 table
+struct Table { entries: List[Str] }
+fn reset(mut t: Table) -> Str {
+    t.entries.clear()
+    return "!"
+}
+
+fn main() {
+    var table = Table(entries: ["oak"])
+    table.entries[0].push(reset(mut table))
+}

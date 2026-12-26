@@ -1,0 +1,6 @@
+// bad: 5 two
+use time
+
+fn main() {
+    print(time.two(2))
+}

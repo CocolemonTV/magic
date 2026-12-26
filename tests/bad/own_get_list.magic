@@ -1,0 +1,6 @@
+// bad: 4 copy
+fn main() {
+    let names = ["Ada"]
+    let name = names.get(0)
+    print(name)
+}

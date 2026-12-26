@@ -1,0 +1,5 @@
+// bad: 4 copy
+fn main() {
+    let fallback = "missing"
+    print(read_file("input") else fallback)
+}

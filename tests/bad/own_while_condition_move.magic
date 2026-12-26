@@ -1,0 +1,7 @@
+// bad: 6 word
+fn ready(take s: Str) -> Bool = s.is_empty()
+
+fn main() {
+    let word = "tea"
+    while ready(take word) { print("ready") }
+}

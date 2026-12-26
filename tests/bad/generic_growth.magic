@@ -1,0 +1,6 @@
+// bad: 2 grow
+fn grow[T](x: T) { grow([x.copy()]) }
+
+fn main() {
+    grow("tea")
+}

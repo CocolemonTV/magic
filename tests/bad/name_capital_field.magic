@@ -1,0 +1,6 @@
+// bad: 2 small
+struct Point { Size: Int }
+
+fn main() {
+    print(1)
+}

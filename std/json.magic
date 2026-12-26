@@ -1,0 +1,315 @@
+// Keep the spelling of each number, even if it would overflow a Float.
+pub enum Value {
+    Null
+    Boolean(value: Bool)
+    Number(raw: Str)
+    String(value: Str)
+    Array(items: List[Value])
+    Object(fields: Map[Str, Value])
+}
+
+pub struct Error {
+    line: Int
+    column: Int
+    why: Str
+    pub fn text(self) -> Str = "line {self.line}, column {self.column}: {self.why}"
+}
+
+// Count byte columns only on the error path. CRLF is a single line break.
+fn problem(s: Str, at: Int, take why: Str) -> Error {
+    var line = 1
+    var column = 1
+    for i in 0..at {
+        if s[i] == '\r' or s[i] == '\n' {
+            if s[i] != '\n' or i == 0 or s[i - 1] != '\r' { line += 1 }
+            column = 1
+        } else {
+            column += 1
+        }
+    }
+    return Error(line: line, column: column, why: take why)
+}
+
+fn space(s: Str, mut i: Int) {
+    while i < s.len() {
+        let c = s[i]
+        if c != ' ' and c != '\t' and c != '\r' and c != '\n' { break }
+        i += 1
+    }
+}
+
+fn eat(s: Str, mut i: Int, c: U8) -> Bool {
+    if i == s.len() or s[i] != c { return false }
+    i += 1
+    return true
+}
+
+fn digit(s: Str, i: Int) -> Bool = i < s.len() and s[i] >= '0' and s[i] <= '9'
+
+fn digits(s: Str, mut i: Int) ! Error {
+    if not digit(s, i) { fail problem(s, i, "expected a digit") }
+    while digit(s, i) { i += 1 }
+}
+
+fn number(s: Str, mut i: Int) -> Value ! Error {
+    let start = i
+    _ = eat(s, mut i, '-')
+    if not eat(s, mut i, '0') { try digits(s, mut i) }
+    if eat(s, mut i, '.') { try digits(s, mut i) }
+    if eat(s, mut i, 'e') or eat(s, mut i, 'E') {
+        if not eat(s, mut i, '+') { _ = eat(s, mut i, '-') }
+        try digits(s, mut i)
+    }
+    return Value.Number(s[start..i].copy())
+}
+
+fn hex4(s: Str, mut i: Int) -> Int ! Error {
+    var n = 0
+    for _ in 0..4 {
+        if i == s.len() { fail problem(s, i, "short Unicode escape") }
+        let c = s[i]
+        n *= 16
+        if c >= '0' and c <= '9' {
+            n += Int(c - '0')
+        } else if c >= 'a' and c <= 'f' {
+            n += Int(c - 'a') + 10
+        } else if c >= 'A' and c <= 'F' {
+            n += Int(c - 'A') + 10
+        } else {
+            fail problem(s, i, "expected a hex digit")
+        }
+        i += 1
+    }
+    return n
+}
+
+fn unicode(s: Str, mut i: Int, mut out: Str) ! Error {
+    var n = try hex4(s, mut i)
+    if n >= 0xd800 and n <= 0xdbff {
+        if not eat(s, mut i, '\\') or not eat(s, mut i, 'u') {
+            fail problem(s, i, "expected a low surrogate")
+        }
+        let low = try hex4(s, mut i)
+        if low < 0xdc00 or low > 0xdfff { fail problem(s, i - 4, "invalid low surrogate") }
+        n = 0x10000 + (n - 0xd800) * 1024 + (low - 0xdc00)
+    } else if n >= 0xdc00 and n <= 0xdfff {
+        fail problem(s, i - 4, "unexpected low surrogate")
+    }
+    if n < 128 {
+        out.push_byte(U8(n))
+        return
+    }
+    if n < 2048 {
+        out.push_byte(U8(192 + n / 64))
+    } else {
+        if n < 65536 {
+            out.push_byte(U8(224 + n / 4096))
+        } else {
+            out.push_byte(U8(240 + n / 262144))
+            out.push_byte(U8(128 + n / 4096 % 64))
+        }
+        out.push_byte(U8(128 + n / 64 % 64))
+    }
+    out.push_byte(U8(128 + n % 64))
+}
+
+// Reject overlong encodings, surrogate code points and values above U+10FFFF.
+fn utf8(s: Str, mut i: Int, mut out: Str) ! Error {
+    let lead = s[i]
+    if lead < 194 or lead > 244 { fail problem(s, i, "invalid UTF-8") }
+    var size = 2
+    if lead >= 224 { size = 3 }
+    if lead >= 240 { size = 4 }
+    if s.len() - i < size { fail problem(s, i, "short UTF-8 sequence") }
+    let second = s[i + 1]
+    if (lead == 224 and second < 160) or (lead == 237 and second >= 160) or
+        (lead == 240 and second < 144) or (lead == 244 and second >= 144) {
+        fail problem(s, i, "invalid UTF-8")
+    }
+    for j in 1..size {
+        if s[i + j] < 128 or s[i + j] >= 192 { fail problem(s, i + j, "invalid UTF-8") }
+    }
+    out += s[i..i + size]
+    i += size
+}
+
+fn string(s: Str, mut i: Int) -> Str ! Error {
+    if not eat(s, mut i, '"') { fail problem(s, i, "expected a quoted string") }
+    var out = ""
+    while i < s.len() {
+        let c = s[i]
+        if c < 32 { fail problem(s, i, "escape this control character") }
+        if c >= 128 {
+            try utf8(s, mut i, mut out)
+            continue
+        }
+        i += 1
+        if c == '"' { return out }
+        if c != '\\' {
+            out.push_byte(c)
+            continue
+        }
+        if i == s.len() { fail problem(s, i, "unfinished escape") }
+        let code = s[i]
+        i += 1
+        match code {
+            '"' | '\\' | '/' => out.push_byte(code)
+            'b' => out.push_byte(8)
+            'f' => out.push_byte(12)
+            'n' => { out += "\n" }
+            'r' => { out += "\r" }
+            't' => { out += "\t" }
+            'u' => try unicode(s, mut i, mut out)
+            _ => fail problem(s, i - 1, "unknown escape")
+        }
+    }
+    fail problem(s, i, "unclosed string")
+}
+
+fn value(s: Str, mut i: Int, depth: Int) -> Value ! Error {
+    space(s, mut i)
+    if depth > 128 { fail problem(s, i, "nesting is too deep") }
+    if i == s.len() { fail problem(s, i, "expected a value") }
+    if s[i] == '"' { return Value.String(try string(s, mut i)) }
+    if s[i] == '-' or digit(s, i) { return try number(s, mut i) }
+    if eat(s, mut i, '[') {
+        var items: List[Value] = []
+        space(s, mut i)
+        if not eat(s, mut i, ']') {
+            while true {
+                items.push(try value(s, mut i, depth + 1))
+                space(s, mut i)
+                if eat(s, mut i, ']') { break }
+                if not eat(s, mut i, ',') { fail problem(s, i, "expected ',' or ']'") }
+            }
+        }
+        return Value.Array(take items)
+    }
+    if eat(s, mut i, '{') {
+        var fields: Map[Str, Value] = [:]
+        space(s, mut i)
+        if not eat(s, mut i, '}') {
+            while true {
+                space(s, mut i)
+                let key = try string(s, mut i)
+                space(s, mut i)
+                if not eat(s, mut i, ':') { fail problem(s, i, "expected ':' after the key") }
+                fields[take key] = try value(s, mut i, depth + 1)
+                space(s, mut i)
+                if eat(s, mut i, '}') { break }
+                if not eat(s, mut i, ',') { fail problem(s, i, "expected ',' or '}}'") }
+            }
+        }
+        return Value.Object(take fields)
+    }
+    if s[i..s.len()].starts_with("true") {
+        i += 4
+        return Value.Boolean(true)
+    }
+    if s[i..s.len()].starts_with("false") {
+        i += 5
+        return Value.Boolean(false)
+    }
+    if s[i..s.len()].starts_with("null") {
+        i += 4
+        return Value.Null
+    }
+    fail problem(s, i, "expected a JSON value")
+}
+
+/// Read one value. The last occurrence of a repeated key wins.
+pub fn parse(s: Str) -> Value ! Error {
+    var i = 0
+    let root = try value(s, mut i, 0)
+    space(s, mut i)
+    if i != s.len() { fail problem(s, i, "unexpected text after the value") }
+    return root
+}
+
+fn quote(s: Str, mut out: Str) {
+    let hex = "0123456789abcdef"
+    out += "\""
+    for c in s {
+        if c == '"' or c == '\\' {
+            out += "\\"
+            out.push_byte(c)
+        } else if c < 32 {
+            out += "\\u00"
+            out.push_byte(hex[Int(c) / 16])
+            out.push_byte(hex[Int(c) % 16])
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out += "\""
+}
+
+fn emit(v: Value, mut out: Str) {
+    match v {
+        .Null => { out += "null" }
+        .Boolean(b) => { out += "{b}" }
+        .Number(raw) => { out += raw }
+        .String(s) => quote(s, mut out)
+        .Array(items) => {
+            out += "["
+            for index, item in items {
+                if index > 0 { out += "," }
+                emit(item, mut out)
+            }
+            out += "]"
+        }
+        .Object(fields) => {
+            out += "{{"
+            var first = true
+            for key, entry in fields {
+                if not first { out += "," }
+                first = false
+                quote(key, mut out)
+                out += ":"
+                emit(entry, mut out)
+            }
+            out += "}}"
+        }
+    }
+}
+
+/// When building values by hand, use UTF-8 strings and valid JSON numbers.
+pub fn write(v: Value) -> Str {
+    var out = ""
+    emit(v, mut out)
+    return out
+}
+
+test "nested data and exact numbers" {
+    let s = "{{\"a\":[true,false,null,1.20e-5,9007199254740993,{{}},[]]}}"
+    let v = parse(s) else trap("valid JSON")
+    assert write(v) == s
+}
+
+test "escaped characters and surrogate pairs" {
+    let v = parse("\"\\u00e9\\u20ac\\ud83c\\udf4b\\n\\\"\\\\\"") else trap("valid string")
+    assert v == Value.String("é€🍋\n\"\\")
+    let again = parse(write(v)) else trap("invalid output")
+    assert again == v
+}
+
+test "errors point at the first bad byte" {
+    _ = parse("[1,\r\n  ]") else (err) {
+        assert err.line == 2
+        assert err.column == 3
+        return
+    }
+    trap("accepted trailing comma")
+}
+
+fn valid(s: Str) -> Bool {
+    _ = parse(s) else return false
+    return true
+}
+
+test "reject malformed input" {
+    for bad in ["", "01", "-", "1.", "1e+", "true false", "\"\\ud800\"", "\"\n\"", "{{1:2}}"] {
+        assert not valid(bad)
+    }
+    assert not valid("[".repeat(129) + "0" + "]".repeat(129))
+}

@@ -1,0 +1,6 @@
+// bad: 2 Bool
+fn square[T](x: T) -> T = x * x
+
+fn main() {
+    print(square(true))
+}

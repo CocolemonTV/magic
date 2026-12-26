@@ -1,0 +1,7 @@
+// bad: 5 take
+fn size(take s: Str) -> Int = s.len()
+
+fn main() {
+    let f: fn(Str) -> Int = size
+    print(f("oak"))
+}

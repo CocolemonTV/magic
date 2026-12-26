@@ -1,0 +1,5 @@
+// bad: 3 value
+fn main() {
+    let n = if true { 1 } else { }
+    print(n)
+}

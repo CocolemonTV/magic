@@ -1,0 +1,7 @@
+// bad: 4 names
+fn main() {
+    let names = ["Ana"]
+    var more = names
+    more.push("Bob")
+    print(more)
+}

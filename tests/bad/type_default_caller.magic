@@ -1,0 +1,10 @@
+// bad: 3 seed
+struct Point {
+    x: Int = seed
+}
+
+fn main() {
+    let seed = 9
+    print(seed)
+    print(Point())
+}

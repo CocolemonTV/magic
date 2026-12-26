@@ -1,0 +1,8 @@
+// bad: 5 Int
+fn main() {
+    let n = 1
+    match n {
+        "a".."z" => print(1)
+        _ => print(0)
+    }
+}

@@ -1,0 +1,5 @@
+// bad: 3 Count
+fn main() {
+    let n: Count = 1
+    print(n)
+}

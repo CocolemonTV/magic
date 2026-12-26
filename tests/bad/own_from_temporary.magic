@@ -1,0 +1,5 @@
+// bad: 3 copy
+fn main() {
+    let top = read_all().trim()
+    print(top)
+}

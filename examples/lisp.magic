@@ -1,0 +1,110 @@
+// A small numeric Lisp. Try '(let x 6 (if (< x 10) (* x 7) 0))'.
+enum Form {
+    Atom(word: Str)
+    Call(items: List[Form])
+}
+
+struct Error {
+    why: Str
+    fn text(self) -> Str = self.why.copy()
+}
+
+fn read_form(tokens: List[Str], mut pos: Int, depth: Int) -> Form ! Error {
+    if depth > 100 { fail Error(why: "too many nested calls") }
+    if pos == tokens.len() { fail Error(why: "expected a form") }
+    let word = tokens[pos].copy()
+    pos += 1
+    if word == ")" { fail Error(why: "unexpected ')'") }
+    if word != "(" { return Form.Atom(take word) }
+    var items: List[Form] = []
+    while pos < tokens.len() and tokens[pos] != ")" {
+        items.push(try read_form(tokens, mut pos, depth + 1))
+    }
+    if pos == tokens.len() { fail Error(why: "missing ')'") }
+    pos += 1
+    return Form.Call(take items)
+}
+
+fn symbol(form: Form) -> Str ! Error {
+    match form {
+        .Atom(word) => return word.copy()
+        .Call(_) => fail Error(why: "expected a name")
+    }
+}
+
+fn apply(op: Str, a: Float, b: Float) -> Float ! Error {
+    match op {
+        "+" => return a + b
+        "-" => return a - b
+        "*" => return a * b
+        "/" => {
+            if b == 0.0 { fail Error(why: "division by zero") }
+            return a / b
+        }
+        "<" => return if a < b { 1.0 } else { 0.0 }
+        "=" => return if a == b { 1.0 } else { 0.0 }
+        _ => fail Error(why: "unknown function '{op}'")
+    }
+}
+
+fn call(items: List[Form], env: Map[Str, Float]) -> Float ! Error {
+    if items.is_empty() { fail Error(why: "empty call") }
+    let op = try symbol(items[0])
+    if op == "if" {
+        if items.len() != 4 { fail Error(why: "use (if condition yes no)") }
+        // Evaluate only the chosen branch.
+        let test_value = try eval(items[1], env)
+        if test_value != 0.0 { return try eval(items[2], env) }
+        return try eval(items[3], env)
+    }
+    if op == "let" {
+        if items.len() != 4 { fail Error(why: "use (let name value body)") }
+        let name = try symbol(items[1])
+        if let n = name.to_float() { fail Error(why: "{n} is a number, expected a name") }
+        var inner = env.copy()
+        inner[take name] = try eval(items[2], env)
+        return try eval(items[3], inner)
+    }
+    if items.len() != 3 { fail Error(why: "'{op}' needs two arguments") }
+    let a = try eval(items[1], env)
+    let b = try eval(items[2], env)
+    return try apply(op, a, b)
+}
+
+fn eval(form: Form, env: Map[Str, Float]) -> Float ! Error {
+    match form {
+        .Atom(word) => {
+            if let n = word.to_float() { return n }
+            return env.get(word) else fail Error(why: "unknown name '{word}'")
+        }
+        .Call(items) => return try call(items, env)
+    }
+}
+
+fn run(s: Str) -> Float ! Error {
+    let spaced = s.replace("(", " ( ").replace(")", " ) ")
+        .replace("\n", " ").replace("\r", " ").replace("\t", " ")
+    var tokens: List[Str] = []
+    for token in spaced.split(" ") {
+        if not token.is_empty() { tokens.push(token.copy()) }
+    }
+    var pos = 0
+    let form = try read_form(tokens, mut pos, 0)
+    if pos != tokens.len() { fail Error(why: "expected a single form") }
+    let env: Map[Str, Float] = [:]
+    return try eval(form, env)
+}
+
+fn main() ! Error {
+    let words = args()
+    let source = if words.is_empty() { "(let x 7 (* x (+ x 1)))" } else { words.join(" ") }
+    print(try run(source))
+}
+
+test "a local binding stays local" {
+    assert (run("(let x 3 (+ (let x 4 x) x))") else 0.0) == 7.0
+}
+
+test "the other branch can safely divide by zero" {
+    assert (run("(if (< 2 3) 42 (/ 1 0))") else 0.0) == 42.0
+}

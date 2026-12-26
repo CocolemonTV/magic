@@ -1,0 +1,6 @@
+// bad: 5 later
+use time
+
+fn main() {
+    print(time.later(2))
+}

@@ -1,0 +1,24 @@
+// A quick tour in one program. For smaller steps, start with tour/01-hello.magic.
+use time
+
+struct Song {
+    title: Str
+    seconds: Int
+
+    fn text(self) -> Str = "{self.title} ({time.format(self.seconds)})"
+}
+
+fn total(songs: List[Song]) -> Int {
+    var seconds = 0
+    for song in songs { seconds += song.seconds }
+    return seconds
+}
+
+fn main() {
+    var mix: List[Song] = []
+    mix.push(Song(title: "Dawn", seconds: 90))
+    mix.push(Song(title: "Dusk", seconds: 150))
+    for i, track in mix { print("{i + 1}. {track}") }
+    print("Total: {time.format(total(mix))}")
+}
+// Prints 1. Dawn (00:01:30), then 2. Dusk (00:02:30), then Total: 00:04:00

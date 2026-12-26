@@ -1,0 +1,4 @@
+// bad: 3 _
+fn main() {
+    read_line()
+}

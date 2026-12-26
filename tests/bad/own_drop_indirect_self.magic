@@ -1,0 +1,15 @@
+// bad: 5 self
+struct Item {
+    id: Int
+    fn drop(mut self) {
+        replace(mut self)
+    }
+}
+fn replace(mut item: Item) {
+    print(item.id)
+    item = Item(id: 2)
+}
+
+fn main() {
+    print(Item(id: 1))
+}

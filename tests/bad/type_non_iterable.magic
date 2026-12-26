@@ -1,0 +1,4 @@
+// bad: 3 Int
+fn main() {
+    for x in 3 { print(x) }
+}

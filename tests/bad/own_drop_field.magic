@@ -1,0 +1,11 @@
+// bad: 9 drop
+struct Ticket {
+    name: Str
+    fn drop(mut self) { print(self.name) }
+}
+
+fn main() {
+    let ticket = Ticket(name: "admit")
+    let name = take ticket.name
+    print(name)
+}

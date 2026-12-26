@@ -1,0 +1,9 @@
+// bad: 6 fallback
+fn main() {
+    let lines: List[List[Str]] = []
+    var fallback = ["a"]
+    for line in (lines.first() else fallback) {
+        fallback.clear()
+        print(line)
+    }
+}

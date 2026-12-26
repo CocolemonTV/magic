@@ -1,0 +1,10 @@
+// bad: 7 key
+struct Key { name: Str }
+
+fn main() {
+    let counts = [Key(name: "a"): 1]
+    for key, n in counts {
+        key.name.clear()
+        print(n)
+    }
+}

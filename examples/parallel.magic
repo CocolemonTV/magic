@@ -1,0 +1,30 @@
+// Count primes in two independent ranges. Each worker has its own counter.
+fn prime(n: Int) -> Bool {
+    if n < 2 { return false }
+    var divisor = 2
+    while divisor <= n / divisor {
+        if n % divisor == 0 { return false }
+        divisor += 1
+    }
+    return true
+}
+
+fn count(start: Int, end: Int) -> Int {
+    var total = 0
+    for n in start..end {
+        if prime(n) { total += 1 }
+    }
+    return total
+}
+
+fn main() {
+    together {
+        let left = count(0, 50000)
+        let right = count(50000, 100000)
+    }
+    print("{left + right} primes below 100000")
+}
+
+test "half-open ranges meet without overlap" {
+    assert count(0, 5) + count(5, 20) == 8
+}

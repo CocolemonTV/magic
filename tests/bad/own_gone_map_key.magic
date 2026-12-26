@@ -1,0 +1,7 @@
+// bad: 6 key
+fn main() {
+    var counts: Map[Str, Int] = [:]
+    let key = "a"
+    counts[take key] = 1
+    print(counts[key])
+}

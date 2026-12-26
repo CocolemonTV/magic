@@ -1,0 +1,6 @@
+// bad: 5 wild
+extern fn puts(s: Str) -> I32
+
+fn main() {
+    print(puts("hi"))
+}

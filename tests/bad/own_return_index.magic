@@ -1,0 +1,8 @@
+// bad: 3 copy
+fn head(xs: List[Str]) -> Str {
+    return xs[0]
+}
+
+fn main() {
+    print(head(["tea"]))
+}

@@ -1,0 +1,102 @@
+// Comma-separated fields with doubled quotes and LF or CRLF record endings.
+pub struct Error {
+    offset: Int
+    why: Str
+    pub fn text(self) -> Str = "byte {self.offset + 1}: {self.why}"
+}
+
+fn quoted(s: Str, mut i: Int) -> Str ! Error {
+    let start = i
+    i += 1
+    var field = ""
+    while i < s.len() {
+        let c = s[i]
+        i += 1
+        if c == '"' {
+            if i == s.len() or s[i] != '"' { return field }
+            i += 1
+        }
+        field.push_byte(c)
+    }
+    fail Error(offset: start, why: "unclosed quote")
+}
+
+pub fn parse(s: Str) -> List[List[Str]] ! Error {
+    var rows: List[List[Str]] = []
+    var row: List[Str] = []
+    var i = 0
+    while i < s.len() {
+        if s[i] == '"' {
+            row.push(try quoted(s, mut i))
+        } else {
+            let start = i
+            while i < s.len() and s[i] != ',' and s[i] != '\n' and s[i] != '\r' {
+                if s[i] == '"' { fail Error(offset: i, why: "quote inside a plain field") }
+                i += 1
+            }
+            row.push(s[start..i].copy())
+        }
+        if i < s.len() and s[i] == ',' {
+            i += 1
+            if i == s.len() { row.push("") }
+            continue
+        }
+        if i < s.len() {
+            if s[i] == '\r' {
+                i += 1
+                if i < s.len() and s[i] == '\n' { i += 1 }
+            } else if s[i] == '\n' {
+                i += 1
+            } else {
+                fail Error(offset: i, why: "expected a comma or a new line")
+            }
+        }
+        rows.push(take row)
+        row = []
+    }
+    if not row.is_empty() { rows.push(take row) }
+    return rows
+}
+
+/// Each row ends with a newline, including the last.
+pub fn write(rows: List[List[Str]]) -> Str {
+    var out = ""
+    for row in rows {
+        for i, cell in row {
+            if i > 0 { out += "," }
+            if cell.contains(",") or cell.contains("\"") or cell.contains("\r") or cell.contains("\n") {
+                out += "\"" + cell.replace("\"", "\"\"") + "\""
+            } else {
+                out += cell
+            }
+        }
+        out += "\n"
+    }
+    return out
+}
+
+test "empty fields and quoted newlines" {
+    let records = parse("a,,b\r\n\"c\nd\",\"\"\"x\"\"\",") else trap("valid csv")
+    assert records == [["a", "", "b"], ["c\nd", "\"x\"", ""]]
+    let again = parse(write(records)) else trap("invalid output")
+    assert again == records
+    let empty = parse("") else trap("empty input")
+    assert empty.is_empty()
+}
+
+fn valid(s: Str) -> Bool {
+    _ = parse(s) else return false
+    return true
+}
+
+test "bad quotes" {
+    assert not valid("\"oops")
+    assert not valid("\"a\"b")
+    assert not valid("a\"b")
+}
+
+test "an empty row and trailing empty fields" {
+    let rows = parse("\n,,\n,") else trap("valid empty fields")
+    assert rows == [[""], ["", "", ""], ["", ""]]
+    assert write(rows) == "\n,,\n,\n"
+}

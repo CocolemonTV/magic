@@ -1,0 +1,14 @@
+// bad: 9 word
+fn consume(take text: Str) { print(text) }
+fn run(flag: Bool) {
+    let word = "tea"
+    match flag {
+        true => consume(take word)
+        false => print("skip")
+    }
+    print(word)
+}
+
+fn main() {
+    run(true)
+}

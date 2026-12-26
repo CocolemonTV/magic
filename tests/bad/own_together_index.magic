@@ -1,0 +1,10 @@
+// bad: 8 rows
+fn main() {
+    var rows = [["a"], ["b"]]
+    let i = 0
+    let j = 0
+    together {
+        rows[i].clear()
+        print(rows[j][0])
+    }
+}

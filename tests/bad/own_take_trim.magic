@@ -1,0 +1,6 @@
+// bad: 4 take
+fn main() {
+    let word = " cat "
+    let pet = take word.trim()
+    print(pet)
+}

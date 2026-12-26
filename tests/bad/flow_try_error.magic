@@ -1,0 +1,9 @@
+// bad: 4 IoError
+enum Problem { Missing }
+fn load() -> Str ! Problem {
+    return try read_file("note")
+}
+
+fn main() {
+    print(load() else "")
+}

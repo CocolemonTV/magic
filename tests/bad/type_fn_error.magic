@@ -1,0 +1,8 @@
+// bad: 6 IoError
+fn load(path: Str) -> Str ! IoError = try read_file(path)
+fn copy(s: Str) -> Str = s.copy()
+
+fn main() {
+    let f: fn(Str) -> Str = load
+    print(f("note"))
+}

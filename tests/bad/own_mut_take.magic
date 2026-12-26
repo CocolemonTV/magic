@@ -1,0 +1,10 @@
+// bad: 4 word
+fn consume(take text: Str) { print(text) }
+fn send(mut word: Str) {
+    consume(take word)
+}
+
+fn main() {
+    var word = "tea"
+    send(mut word)
+}

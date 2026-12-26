@@ -1,0 +1,6 @@
+// bad: 4 Bool
+fn main() {
+    var result = false
+    result = 1
+    print(result)
+}

@@ -1,0 +1,6 @@
+// bad: 4 word
+fn main() {
+    let word = "rose"
+    let labels = [1: word]
+    print(labels)
+}

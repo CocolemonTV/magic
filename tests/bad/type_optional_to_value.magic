@@ -1,0 +1,6 @@
+// bad: 4 Int
+fn main() {
+    let n: Int? = 1
+    let result: Int = n
+    print(result)
+}

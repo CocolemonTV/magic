@@ -1,0 +1,5 @@
+// bad: 3 key
+fn main() {
+    let m: Map[Int?, Int] = [:]
+    print(m)
+}

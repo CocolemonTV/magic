@@ -1,0 +1,7 @@
+// bad: 5 key
+struct Point { x: Float }
+
+fn main() {
+    let m: Map[Point, Int] = [:]
+    print(m)
+}

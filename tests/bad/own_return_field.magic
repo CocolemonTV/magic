@@ -1,0 +1,9 @@
+// bad: 4 copy
+struct Book { title: Str }
+fn title(book: Book) -> Str {
+    return book.title
+}
+
+fn main() {
+    print(title(Book(title: "Blue")))
+}

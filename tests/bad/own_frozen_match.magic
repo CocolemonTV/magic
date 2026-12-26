@@ -1,0 +1,12 @@
+// bad: 8 packet
+enum Packet { Text(body: Str) }
+
+fn main() {
+    var packet = Packet.Text("x")
+    match packet {
+        .Text(text) => {
+            packet = Packet.Text("y")
+            print(text)
+        }
+    }
+}

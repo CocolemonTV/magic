@@ -1,0 +1,10 @@
+// bad: 9 drop
+struct Ticket {
+    id: Int
+    fn drop(mut self) { print(self.id) }
+}
+
+fn main() {
+    var ticket = Ticket(id: 7)
+    ticket.drop()
+}

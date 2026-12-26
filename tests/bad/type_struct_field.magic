@@ -1,0 +1,9 @@
+// bad: 8 Int
+struct Point {
+    x: Int
+    y: Int
+}
+
+fn main() {
+    print(Point(x: "a", y: 2))
+}

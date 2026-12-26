@@ -1,0 +1,11 @@
+// bad: 4 name
+fn first(xs: List[Str]) -> Str {
+    if let name = xs.first() {
+        return name
+    }
+    return "?"
+}
+
+fn main() {
+    print(first(["a"]))
+}

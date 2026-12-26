@@ -1,0 +1,8 @@
+// bad: 6 body
+enum Packet { Text(body: Str) }
+
+fn main() {
+    let body = "hello"
+    let packet = Packet.Text(body)
+    print(packet)
+}

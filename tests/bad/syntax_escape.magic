@@ -1,0 +1,4 @@
+// bad: 3 escape
+fn main() {
+    print("\q")
+}

@@ -1,0 +1,4 @@
+// bad: 3 hex
+fn main() {
+    print("\xG0")
+}

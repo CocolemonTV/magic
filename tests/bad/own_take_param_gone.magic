@@ -1,0 +1,10 @@
+// bad: 5 word
+fn consume(take text: Str) { print(text) }
+fn send(take word: Str) {
+    consume(take word)
+    print(word)
+}
+
+fn main() {
+    send("tea")
+}

@@ -1,0 +1,5 @@
+// bad: 4 else
+fn main() {
+    let n = 1
+    print(n else 0)
+}

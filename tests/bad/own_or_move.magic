@@ -1,0 +1,11 @@
+// bad: 6 text
+fn empty(take s: Str) -> Bool = s.is_empty()
+fn run(skip: Bool) {
+    let text = "oak"
+    _ = skip or empty(take text)
+    print(text)
+}
+
+fn main() {
+    run(true)
+}

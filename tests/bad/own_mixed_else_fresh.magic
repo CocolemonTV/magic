@@ -1,0 +1,5 @@
+// bad: 4 copy
+fn main() {
+    let names = ["Ann"]
+    print(names.first() else read_all())
+}

@@ -1,0 +1,5 @@
+// bad: 3 Int
+fn main() {
+    let n = 9223372036854775808
+    print(n)
+}

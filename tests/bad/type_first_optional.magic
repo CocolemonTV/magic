@@ -1,0 +1,5 @@
+// bad: 4 optional
+fn main() {
+    let xs: List[Int?] = [none]
+    print(xs.first())
+}

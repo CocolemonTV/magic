@@ -1,0 +1,7 @@
+// An optional value can be missing. Choose a fallback with else.
+fn main() {
+    let text = "many"
+    let tickets = text.to_int() else 1
+    print(tickets)
+}
+// Prints 1

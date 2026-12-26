@@ -1,0 +1,6 @@
+// bad: 4 word
+fn main() {
+    let word = "oak"
+    let item: Str? = word
+    print(item)
+}

@@ -1,0 +1,7 @@
+// bad: 5 word
+fn main() {
+    var names: Map[Str, Str] = [:]
+    let word = "oak"
+    names[take word] = take word
+    print(names)
+}

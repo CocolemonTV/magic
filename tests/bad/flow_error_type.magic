@@ -1,0 +1,6 @@
+// bad: 2 Int
+fn load() ! Int { return }
+
+fn main() {
+    _ = load()
+}

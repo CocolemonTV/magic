@@ -1,0 +1,6 @@
+// A slice is a view. Its end is the first byte left out.
+fn main() {
+    let place = "North Beach"
+    print(place[6..11])
+}
+// Prints Beach

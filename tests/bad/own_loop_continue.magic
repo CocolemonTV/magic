@@ -1,0 +1,13 @@
+// bad: 8 word
+fn consume(take text: Str) { print(text) }
+
+fn main() {
+    var word = read_all()
+    for i in 0..3 {
+        if i > 0 {
+            consume(take word)
+            continue
+        }
+        word = "again"
+    }
+}

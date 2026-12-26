@@ -1,0 +1,7 @@
+// bad: 6 format
+use time
+
+fn main() {
+    print(time.format(0))
+    print(format(1))
+}

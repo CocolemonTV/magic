@@ -1,0 +1,7 @@
+// bad: 2 Left
+struct Left { right: Right }
+struct Right { left: Left }
+
+fn main() {
+    print("ok")
+}

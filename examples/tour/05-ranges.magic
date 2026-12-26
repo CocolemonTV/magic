@@ -1,0 +1,9 @@
+// Include the last number in a range with ..=.
+fn main() {
+    var sum = 0
+    for i in 1..=5 {
+        sum += i
+    }
+    print(sum)
+}
+// Prints 15

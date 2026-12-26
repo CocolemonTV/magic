@@ -1,0 +1,15 @@
+// bad: 13 drop
+struct Ticket {
+    id: Int
+    fn drop(mut self) { print(self.id) }
+}
+struct Envelope {
+    id: Str
+    ticket: Ticket
+}
+
+fn main() {
+    let envelope = Envelope(id: "A", ticket: Ticket(id: 7))
+    let label = take envelope.id
+    print(label)
+}

@@ -1,0 +1,6 @@
+// bad: 4 word
+fn main() {
+    var word = "abc"
+    word.push(word)
+    print(word)
+}

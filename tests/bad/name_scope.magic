@@ -1,0 +1,8 @@
+// bad: 7 hidden
+fn main() {
+    if true {
+        let hidden = 1
+        print(hidden)
+    }
+    print(hidden)
+}

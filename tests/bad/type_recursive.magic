@@ -1,0 +1,6 @@
+// bad: 2 Node
+struct Node { next: Node }
+
+fn main() {
+    print("ok")
+}

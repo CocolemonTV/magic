@@ -1,0 +1,9 @@
+// bad: 4 copy
+const title = "oak"
+struct Label {
+    name: Str = title
+}
+
+fn main() {
+    print(Label())
+}

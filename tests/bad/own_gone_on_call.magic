@@ -1,0 +1,7 @@
+// bad: 6 word
+fn log(take text: Str, n: Int) { print("{text} {n}") }
+
+fn main() {
+    let word = "tea"
+    log(take word, word.len())
+}

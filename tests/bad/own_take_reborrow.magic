@@ -1,0 +1,11 @@
+// bad: 8 word
+fn consume(take text: Str) { print(text) }
+
+fn main() {
+    let rows = [["tea"]]
+    for row in rows {
+        if let word = row.last() {
+            consume(take word)
+        }
+    }
+}

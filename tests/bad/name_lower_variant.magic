@@ -1,0 +1,6 @@
+// bad: 2 capital
+enum Color { red }
+
+fn main() {
+    print(1)
+}

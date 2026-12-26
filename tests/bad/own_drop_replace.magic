@@ -1,0 +1,11 @@
+// bad: 5 self
+struct Ticket {
+    id: Int
+    fn drop(mut self) {
+        self = Ticket(id: 8)
+    }
+}
+
+fn main() {
+    print(Ticket(id: 7))
+}

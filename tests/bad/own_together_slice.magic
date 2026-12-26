@@ -1,0 +1,8 @@
+// bad: 6 names
+fn main() {
+    var names = ["a"]
+    together {
+        print(names[0..1])
+        names.clear()
+    }
+}

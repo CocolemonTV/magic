@@ -1,0 +1,7 @@
+// bad: 6 body
+enum Message { Text(body: Str) }
+
+fn main() {
+    let message = Message.Text("ok")
+    match message { .Text(body) => print("seen") }
+}

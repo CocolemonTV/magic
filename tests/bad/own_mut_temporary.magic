@@ -1,0 +1,6 @@
+// bad: 5 mut
+fn clear(mut text: Str) { text.clear() }
+
+fn main() {
+    clear(mut read_all())
+}

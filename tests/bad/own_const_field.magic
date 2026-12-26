@@ -1,0 +1,8 @@
+// bad: 6 take
+struct Label { title: Str }
+const label = Label(title: "oak")
+
+fn main() {
+    let word = take label.title
+    print(word)
+}

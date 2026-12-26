@@ -1,0 +1,12 @@
+// A type parameter lets one function work on different lists.
+fn last_index[T](items: List[T]) -> Int? {
+    if items.is_empty() { return none }
+    return items.len() - 1
+}
+
+fn main() {
+    let a = last_index([9, 8, 7]) else -1
+    let b = last_index(["sun", "moon"]) else -1
+    print("{a} and {b}")
+}
+// Prints 2 and 1

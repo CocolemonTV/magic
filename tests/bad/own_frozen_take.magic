@@ -1,0 +1,10 @@
+// bad: 5 names
+fn main() {
+    let names = ["Ann"]
+    for name in names {
+        let rest = take names
+        print(rest)
+        print(name)
+        break
+    }
+}

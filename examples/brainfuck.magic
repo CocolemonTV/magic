@@ -1,0 +1,89 @@
+// Run a program file with stdin as input. Without a file the example prints A.
+struct Error {
+    byte: Int
+    why: Str
+    fn text(self) -> Str = "byte {self.byte}: {self.why}"
+}
+
+// Pair brackets once so a jump costs the same even inside a long loop.
+fn jumps(code: Str) -> List[Int] ! Error {
+    var stack: List[Int] = []
+    var pairs = List.filled(code.len(), 0)
+    for i in 0..code.len() {
+        if code[i] == '[' { stack.push(i) }
+        if code[i] == ']' {
+            let start = stack.pop() else fail Error(byte: i + 1, why: "unmatched ]")
+            pairs[start] = i
+            pairs[i] = start
+        }
+    }
+    if let open = stack.last() { fail Error(byte: open + 1, why: "unmatched [") }
+    return pairs
+}
+
+fn run(code: Str, input: Str) -> Str ! Error {
+    let pairs = try jumps(code)
+    var tape = List.filled(30000, U8(0))
+    var head = 0
+    var pc = 0
+    var cursor = 0
+    var output = ""
+    while pc < code.len() {
+        match code[pc] {
+            '>' => {
+                if head + 1 == tape.len() { fail Error(byte: pc + 1, why: "past end of tape") }
+                head += 1
+            }
+            '<' => {
+                if head == 0 { fail Error(byte: pc + 1, why: "before start of tape") }
+                head -= 1
+            }
+            '+' => { tape[head] = tape[head] +% 1 }
+            '-' => { tape[head] = tape[head] -% 1 }
+            '.' => output.push_byte(tape[head])
+            ',' => {
+                tape[head] = 0
+                if cursor < input.len() {
+                    tape[head] = input[cursor]
+                    cursor += 1
+                }
+            }
+            '[' => { if tape[head] == 0 { pc = pairs[pc] } }
+            ']' => { if tape[head] != 0 { pc = pairs[pc] } }
+            _ => {}
+        }
+        pc += 1
+    }
+    return output
+}
+
+fn main() ! IoError {
+    let files = args()
+    var code = "++++++++[>++++++++<-]>+."
+    var input = ""
+    if let file = files.first() {
+        code = try read_file(file)
+        if code.contains(",") { input = read_all() }
+    }
+    let output = run(code, input) else (err) {
+        print_err(err)
+        exit(2)
+        return
+    }
+    write(output)
+}
+
+test "nested loops, zero at EOF and byte wrap" {
+    assert (run("[[]],[.,]", "hi") else "") == "hi"
+    assert (run("++[>++[>+<-]<-]>>.", "") else "") == "\x04"
+    assert (run("-+.", "") else "") == "\0"
+}
+
+test "bad brackets are caught before the first instruction" {
+    _ = run("<[]]", "") else (err) {
+        assert err.byte == 4
+        assert err.why == "unmatched ]"
+        return
+    }
+    trap("unmatched bracket accepted")
+}

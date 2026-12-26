@@ -1,0 +1,10 @@
+// bad: 9 pair
+struct Pair {
+    left: Str
+    right: Str
+}
+
+fn main() {
+    let pair = Pair(left: "a", right: "b")
+    pair.left.push("x")
+}

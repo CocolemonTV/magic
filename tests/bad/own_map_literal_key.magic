@@ -1,0 +1,6 @@
+// bad: 4 key
+fn main() {
+    let key = "red"
+    let palette = [key: 7]
+    print(palette)
+}

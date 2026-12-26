@@ -1,0 +1,6 @@
+// bad: 4 copy
+fn main() {
+    let word = " a "
+    let cleaned = word.trim()
+    print(cleaned)
+}

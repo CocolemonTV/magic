@@ -1,0 +1,7 @@
+// bad: 6 words
+fn main() {
+    let words = ["a"]
+    let saved = take words
+    print(saved)
+    print(words[0])
+}

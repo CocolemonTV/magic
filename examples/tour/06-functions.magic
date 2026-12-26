@@ -1,0 +1,7 @@
+// A function with one expression can use the short form.
+fn square(x: Int) -> Int = x * x
+
+fn main() {
+    print(square(9))
+}
+// Prints 81

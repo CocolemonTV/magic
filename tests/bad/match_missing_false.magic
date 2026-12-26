@@ -1,0 +1,5 @@
+// bad: 4 false
+fn main() {
+    let flag = true
+    match flag { true => print("yes") }
+}

@@ -1,0 +1,9 @@
+// Copy a list to keep it, or give it away with take.
+fn main() {
+    let draft = ["tea"]
+    var menu = draft.copy()
+    menu.push("cake")
+    let final = take menu
+    print("{draft.len()} item became {final.len()}")
+}
+// Prints 1 item became 2

@@ -1,0 +1,7 @@
+// bad: 5 take
+fn main() {
+    let line = "b"
+    var lines = ["a"]
+    lines.insert(1, line)
+    print(lines)
+}

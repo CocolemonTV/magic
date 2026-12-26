@@ -1,0 +1,6 @@
+// bad: 2 T
+fn id[T, T](x: T) -> T = x
+
+fn main() {
+    print(id(2))
+}

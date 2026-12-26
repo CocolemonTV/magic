@@ -1,0 +1,6 @@
+// bad: 4 names
+fn main() {
+    let names = ["Ada"]
+    names[0] = "Bob"
+    print(names)
+}

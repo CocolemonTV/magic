@@ -1,0 +1,8 @@
+// bad: 4 together
+fn main() {
+    together {
+        let text = read_line() else "none"
+        print("go")
+    }
+    print(text)
+}

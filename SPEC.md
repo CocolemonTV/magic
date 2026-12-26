@@ -78,7 +78,7 @@ One file is one module. `use shapes` loads `shapes.magic` from the same folder, 
 
 Items: `use`, `fn`, `struct`, `enum`, `const`, `test`, `extern fn`. Order doesn't matter. `pub` goes in front.
 
-Newlines end statements. A line continues when it ends inside `(` or `[`, or after a binary operator, comma or `=`, or when the next line starts with `.`. There are no semicolons. Comments are `//`, and `///` documents the item below.
+Newlines end statements, and a line holds one statement: `{ return x }` fits on a line, two of them don't. A line continues when it ends inside `(` or `[`, or after a binary operator, comma or `=`, or when the next line starts with `.`. There are no semicolons. Comments are `//`, and `///` documents the item below.
 
 **Names are checked:** types and variants start with a capital, everything else with a small letter. `const` may be ALL_CAPS. An inner block may reuse a name (`if let port = port { }`), the same block may not. An unused variable, `use` or result of type `T?`/failing call is an error; `_` throws a value away (`_ = f()`). `_` also works as a loop name and as a parameter name.
 
@@ -123,7 +123,7 @@ enum Shape {
 - Make a variant with `Shape.Circle(2.0)`, `Shape.Rect(w: 1.0, h: 2.0)`, or `.Circle(2.0)` where a `Shape` is wanted. Names are optional for variants, order is not.
 - A type may contain itself through an enum payload, a `T?` field, a `List` or a `Map`: `struct Node { value: Int  left: Node?  right: Node? }`. The compiler puts it on the heap; you never see that. A struct that directly contains itself is an error.
 - `fn drop(mut self)` runs just before the value is freed, then its fields are freed. Only structs can have one. Nobody can call it by hand, it can't fail, and it can't replace `self` as a whole. A type with `drop`, or with one anywhere inside, can't be copied in any way (`.copy()`, `List.filled`, `values()`), and can't be taken apart.
-- A `const` is only ever looked at. `take` on one is an error.
+- A `const` is made of literals, operators, other `const`s, and structs, variants, lists and maps of those. No calls. It is only ever looked at, so `take` on one is an error.
 - `fn text(self) -> Str`, if there is one, is what `"{x}"` and `print` use. Otherwise: `Point(x: 1.0, y: 2.0)`, `Rect(w: 1.0, h: 2.0)`, `Empty`, `[1, 2]`, `["a": 1]`, `none`. A `Str` inside another value prints in quotes with escapes. Floats print the shortest text that reads back the same, always with `.0` or an exponent; `inf`, `-inf`, `nan`.
 
 **Generics.** `fn largest[T](items: List[T]) -> T`, `struct Pair[A, B] { a: A  b: B }`. Type arguments are worked out from the arguments, or written: `Pair[Int, Str](a: 1, b: "x")`, `empty[Int]()`. The body is checked for each set of types it is used with; an error says which use caused it. Types that would grow forever (`grow([x])` inside `grow`) are an error.
@@ -139,7 +139,7 @@ point.x = 1.0
 list[0] = 5             // traps past the end
 map["a"] = 1            // adds or replaces. The key is taken. map["a"] += 1 needs it to be there
 
-if a > 1 and not done { } else if b { } else { }
+if a > 1 and not done { } else if b { } else { }   // else sits next to the }
 if let word = words.first() { }      // runs when it isn't none
 while n > 0 { }
 while let line = read_line() { }
@@ -147,7 +147,9 @@ for i in 0..10 { }                   // 0 to 9.  0..=10 includes 10
 for x in list { }      for i, x in list { }      for mut x in list { }
 for k, v in map { }    for k, mut v in map { }   // keys never change in place
 for b in text { }                    // each U8
-break      continue      return x
+break
+continue
+return x
 ```
 
 `if` needs a `Bool`. A `for` over a fresh value keeps it alive for the loop.
@@ -167,7 +169,10 @@ fail PortError.Empty                       // or: fail .Empty
 let n = try port(s)                        // fails the same way. Needs the same error type
 let n = port(s) else 80                    // a default. Works on T? too
 let n = port(s) else return                // or fail, break, continue, return x
-let n = port(s) else (e) { print("{e}")  80 }     // a block's last expression is the value
+let n = port(s) else (e) {                 // a block's last expression is the value
+    print("{e}")
+    80
+}
 let n = maybe else trap("no port")
 ```
 
@@ -186,7 +191,7 @@ trapped: index 5 is past the end of a list of 3
 
 `+` on two `Str` makes a new one. `and`/`or` stop early. Everything else runs left to right.
 
-`"{expr}"` puts a value in text; `{{` and `}}` are plain braces. Escapes: `\n \t \r \0 \\ \" \x41 \u{1F34B}`.
+`"{expr}"` puts a value in text; `{{` and `}}` are plain braces. Escapes: `\n \t \r \0 \\ \" \x41 \u{1F34B}`. In text `\x` stops at `\x7F`; for other raw bytes use `push_byte`.
 
 ## 7. Built in
 

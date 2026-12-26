@@ -1,0 +1,6 @@
+// bad: 4 append
+fn main() {
+    var xs = [1]
+    xs.append(2)
+    print(xs)
+}

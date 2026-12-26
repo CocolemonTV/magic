@@ -1,0 +1,8 @@
+// bad: 5 key
+fn main() {
+    var counts = ["a": 1]
+    for key, mut n in counts {
+        key.push("x")
+        n += 1
+    }
+}

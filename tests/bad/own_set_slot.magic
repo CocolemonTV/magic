@@ -1,0 +1,7 @@
+// bad: 5 word
+fn main() {
+    var words = ["a"]
+    let word = "b"
+    words[0] = word
+    print(words)
+}

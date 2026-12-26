@@ -1,0 +1,10 @@
+// bad: 9 word
+fn consume(take text: Str) { print(text) }
+
+fn main() {
+    var word = "a"
+    consume(take word)
+    word = "b"
+    consume(take word)
+    print(word)
+}

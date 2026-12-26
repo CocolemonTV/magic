@@ -1,0 +1,6 @@
+// bad: 4 copy
+fn main() {
+    let notes = [1: "ink"]
+    let note = notes[1]
+    print(note)
+}

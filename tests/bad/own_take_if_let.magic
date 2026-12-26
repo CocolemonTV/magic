@@ -1,0 +1,9 @@
+// bad: 7 name
+fn consume(take text: Str) { print(text) }
+
+fn main() {
+    let names = ["Ana"]
+    if let name = names.first() {
+        consume(take name)
+    }
+}

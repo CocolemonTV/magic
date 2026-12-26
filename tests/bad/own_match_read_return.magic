@@ -1,0 +1,11 @@
+// bad: 5 text
+enum Packet { Text(body: Str) }
+fn body(p: Packet) -> Str {
+    match p {
+        .Text(text) => return text
+    }
+}
+
+fn main() {
+    print(body(Packet.Text("x")))
+}

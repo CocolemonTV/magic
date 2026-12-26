@@ -1,0 +1,6 @@
+// bad: 4 take
+fn main() {
+    let bits = [1, 2]
+    let prefix = take bits[0..1]
+    print(prefix)
+}

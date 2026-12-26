@@ -1,0 +1,7 @@
+// bad: 6 mut
+fn show(text: Str) { print(text) }
+
+fn main() {
+    var word = "tea"
+    show(mut word)
+}

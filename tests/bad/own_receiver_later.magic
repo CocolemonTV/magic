@@ -1,0 +1,11 @@
+// bad: 10 row
+struct Row { names: List[Str] }
+fn clear(mut r: Row) -> Int {
+    r.names.clear()
+    return 0
+}
+
+fn main() {
+    var row = Row(names: ["A"])
+    row.names.insert(clear(mut row), "B")
+}

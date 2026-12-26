@@ -1,0 +1,7 @@
+// bad: 6 word
+fn append(a: Str, mut b: Str) { b.push(a) }
+
+fn main() {
+    var word = "tea"
+    append(word, mut word)
+}

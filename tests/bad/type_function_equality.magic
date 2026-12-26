@@ -1,0 +1,6 @@
+// bad: 5 fn
+fn one() -> Int = 1
+
+fn main() {
+    print(one == one)
+}

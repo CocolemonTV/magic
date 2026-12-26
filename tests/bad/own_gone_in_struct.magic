@@ -1,0 +1,11 @@
+// bad: 9 text
+struct Row {
+    first: Str
+    length: Int
+}
+
+fn main() {
+    let text = "oak"
+    let row = Row(first: take text, length: text.len())
+    print(row)
+}

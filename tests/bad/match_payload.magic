@@ -1,0 +1,13 @@
+// bad: 10 Text
+enum Packet {
+    Text(body: Str)
+    Empty
+}
+
+fn main() {
+    let packet = Packet.Text("hi")
+    match packet {
+        .Text(a, _) => print(a)
+        .Empty => print("empty")
+    }
+}

@@ -1,0 +1,158 @@
+// Try calc.magic '2 * (7 - 3) / -4'. Keep byte positions through evaluation.
+struct Error {
+    at: Int
+    why: Str
+}
+
+enum Token {
+    Number(value: Float)
+    Symbol(op: U8)
+    End
+}
+
+struct Part {
+    token: Token
+    at: Int
+}
+
+fn digit(c: U8) -> Bool = c >= '0' and c <= '9'
+
+fn tokenize(s: Str) -> List[Part] ! Error {
+    var parts: List[Part] = []
+    var i = 0
+    while i < s.len() {
+        let start = i
+        let c = s[i]
+        i += 1
+        if c == ' ' or c == '\t' or c == '\n' or c == '\r' { continue }
+        // Bound both parenthesis nesting and the depth of the resulting tree.
+        if parts.len() == 256 { fail Error(at: start, why: "expression too long") }
+        if digit(c) or c == '.' {
+            while i < s.len() and (digit(s[i]) or s[i] == '.') { i += 1 }
+            let n = s[start..i].to_float() else fail Error(at: start, why: "invalid decimal")
+            parts.push(Part(token: Token.Number(n), at: start))
+        } else if c == '+' or c == '-' or c == '*' or c == '/' or c == '(' or c == ')' {
+            parts.push(Part(token: Token.Symbol(c), at: start))
+        } else {
+            fail Error(at: start, why: "expected a decimal, an operator or a parenthesis")
+        }
+    }
+    parts.push(Part(token: Token.End, at: s.len()))
+    return parts
+}
+
+enum Expr {
+    Literal(n: Float)
+    Binary(op: U8, left: Expr, right: Expr, at: Int)
+}
+
+fn atom(parts: List[Part], mut i: Int) -> Expr ! Error {
+    let part = parts[i]
+    i += 1
+    match part.token {
+        .Number(n) => return Expr.Literal(n)
+        .Symbol(op) => {
+            if op == '-' {
+                let arg = try atom(parts, mut i)
+                return Expr.Binary('-', Expr.Literal(0.0), take arg, part.at)
+            }
+            if op == '(' {
+                let inside = try expression(parts, mut i, 1)
+                if parts[i].token != Token.Symbol(')') {
+                    fail Error(at: parts[i].at, why: "expected ')' for '(' at column {part.at + 1}")
+                }
+                i += 1
+                return inside
+            }
+        }
+        .End => fail Error(at: part.at, why: "expected a number or '('")
+    }
+    fail Error(at: part.at, why: "expected a number, '-' or '('")
+}
+
+fn precedence(op: U8) -> Int {
+    return match op {
+        '+' | '-' => 1
+        '*' | '/' => 2
+        _ => 0
+    }
+}
+
+// Only tighter operators belong to the right side. This makes 8/4/2 equal 1.
+fn expression(parts: List[Part], mut i: Int, minimum: Int) -> Expr ! Error {
+    var left = try atom(parts, mut i)
+    while i < parts.len() {
+        let part = parts[i]
+        match part.token {
+            .Symbol(op) => {
+                let power = precedence(op)
+                if power < minimum { break }
+                i += 1
+                let right = try expression(parts, mut i, power + 1)
+                left = Expr.Binary(op, take left, take right, part.at)
+            }
+            _ => break
+        }
+    }
+    return left
+}
+
+fn evaluate(tree: Expr) -> Float ! Error {
+    match tree {
+        .Literal(n) => return n
+        .Binary(op, left, right, at) => {
+            let a = try evaluate(left)
+            let b = try evaluate(right)
+            if op == '+' { return a + b }
+            if op == '-' { return a - b }
+            if op == '*' { return a * b }
+            if b == 0.0 { fail Error(at: at, why: "division by zero") }
+            return a / b
+        }
+    }
+}
+
+fn calc(s: Str) -> Float ! Error {
+    let parts = try tokenize(s)
+    var i = 0
+    let tree = try expression(parts, mut i, 1)
+    if parts[i].token != Token.End { fail Error(at: parts[i].at, why: "expected an operator") }
+    return try evaluate(tree)
+}
+
+fn main() {
+    let words = args()
+    let source = if words.is_empty() { "2 * (7 - 3) / -4" } else { words.join(" ") }
+    let answer = calc(source) else (err) {
+        print_err(source)
+        let padding = " ".repeat(err.at)
+        print_err("{padding}^ {err.why}")
+        exit(2)
+        return
+    }
+    print(answer)
+}
+
+test "precedence, parentheses and left associativity" {
+    assert (calc("1 + 2 * 3") else 0.0) == 7.0
+    assert (calc("-(2 + 3) * 1.5") else 0.0) == -7.5
+    assert (calc("8/4/2") else 0.0) == 1.0
+}
+
+test "division by zero points at the slash" {
+    _ = calc("42 / (1 - 1)") else (err) {
+        assert err.at == 3
+        assert err.why == "division by zero"
+        return
+    }
+    trap("division by zero succeeded")
+}
+
+test "a missing closing parenthesis points at the end" {
+    _ = calc("2 * (1 + 3") else (err) {
+        assert err.at == 10
+        assert err.why == "expected ')' for '(' at column 5"
+        return
+    }
+    trap("missing parenthesis accepted")
+}

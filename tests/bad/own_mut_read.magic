@@ -1,0 +1,9 @@
+// bad: 4 word
+fn clear(mut text: Str) { text.clear() }
+fn reset(word: Str) {
+    clear(mut word)
+}
+
+fn main() {
+    reset("tea")
+}

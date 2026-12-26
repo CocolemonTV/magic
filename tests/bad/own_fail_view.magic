@@ -1,0 +1,9 @@
+// bad: 4 copy
+struct Problem { reason: Str }
+fn load(problem: Problem) ! Problem {
+    fail problem
+}
+
+fn main() {
+    _ = load(Problem(reason: "empty"))
+}

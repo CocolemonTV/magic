@@ -1,0 +1,8 @@
+// bad: 3 try
+fn answer() -> Int ! IoError {
+    return try 1
+}
+
+fn main() {
+    print(answer() else 0)
+}

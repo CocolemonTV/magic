@@ -1,0 +1,14 @@
+// bad: 9 text
+fn run(flag: Bool) {
+    let text = "a"
+    let result = match flag {
+        true => take text
+        false => "other"
+    }
+    print(result)
+    print(text)
+}
+
+fn main() {
+    run(true)
+}

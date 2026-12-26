@@ -1,0 +1,10 @@
+// bad: 7 names
+fn reset(mut xs: List[Str]) { xs.clear() }
+
+fn main() {
+    var names = ["Ann"]
+    for name in names {
+        reset(mut names)
+        print(name)
+    }
+}

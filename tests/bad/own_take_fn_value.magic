@@ -1,0 +1,8 @@
+// bad: 7 take
+fn consume(take text: Str) { print(text) }
+
+fn main() {
+    let send: fn(take Str) -> () = consume
+    let word = "tea"
+    send(word)
+}

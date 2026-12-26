@@ -1,0 +1,10 @@
+// bad: 4 take
+struct Book { title: Str }
+fn title(mut book: Book) -> Str {
+    return take book.title
+}
+
+fn main() {
+    var b = Book(title: "Sea")
+    print(title(mut b))
+}

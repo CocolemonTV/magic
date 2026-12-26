@@ -1,0 +1,8 @@
+// bad: 6 copy
+struct Book { title: Str }
+
+fn main() {
+    let book = Book(title: "Sky")
+    let title = book.title
+    print(title)
+}

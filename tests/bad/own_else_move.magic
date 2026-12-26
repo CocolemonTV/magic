@@ -1,0 +1,7 @@
+// bad: 6 word
+fn main() {
+    let word = "fallback"
+    let message = read_line() else take word
+    print(message)
+    print(word)
+}

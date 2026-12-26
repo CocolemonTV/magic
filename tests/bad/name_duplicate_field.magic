@@ -1,0 +1,9 @@
+// bad: 4 size
+struct Box {
+    size: Int
+    size: Int
+}
+
+fn main() {
+    print(1)
+}
