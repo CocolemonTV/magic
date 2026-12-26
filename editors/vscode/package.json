@@ -1,0 +1,33 @@
+{
+  "name": "magic",
+  "displayName": "Magic",
+  "description": "Highlight, check and format Magic programs.",
+  "version": "0.1.0",
+  "publisher": "cocolemon",
+  "license": "MIT",
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["Programming Languages", "Formatters", "Snippets"],
+  "main": "./extension.cjs",
+  "activationEvents": ["onLanguage:magic"],
+  "capabilities": { "untrustedWorkspaces": { "supported": false } },
+  "contributes": {
+    "languages": [{
+      "id": "magic", "aliases": ["Magic", "magic"], "extensions": [".magic"],
+      "configuration": "./language-configuration.json"
+    }],
+    "grammars": [{
+      "language": "magic", "scopeName": "source.magic",
+      "path": "./syntaxes/magic.tmLanguage.json"
+    }],
+    "snippets": [{ "language": "magic", "path": "./snippets/magic.json" }],
+    "configuration": {
+      "title": "Magic",
+      "properties": {
+        "magic.commandPath": {
+          "type": "string", "default": "magic", "scope": "machine",
+          "description": "Path to the Magic executable used for checking and formatting."
+        }
+      }
+    }
+  }
+}

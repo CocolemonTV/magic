@@ -4,15 +4,20 @@ export const INTS = { Int: [64, true], I8: [8, true], I16: [16, true], I32: [32,
 export const num = name => one(name, () => ({ k: 'num', name, int: name in INTS, bits: INTS[name]?.[0] ?? (name === 'F32' ? 32 : 64), signed: INTS[name]?.[1] ?? true }));
 export const INT = num('Int'), FLOAT = num('Float'), U8 = num('U8');
 export const BOOL = one('Bool', () => ({ k: 'bool' })), STR = one('Str', () => ({ k: 'str' })), UNIT = one('()', () => ({ k: 'unit' })), NEVER = one('never', () => ({ k: 'never' }));
-export const list = of => one(`List[${of.key}]`, () => ({ k: 'list', of })), map = (key, val) => one(`Map[${key.key}, ${val.key}]`, () => ({ k: 'map', from: key, to: val })), opt = of => one(`${of.key}?`, () => ({ k: 'opt', of }));
+export const list = of => one(`List[${of.key}]`, () => ({ k: 'list', of })), map = (key, val) => one(`Map[${key.key}, ${val.key}]`, () => ({ k: 'map', from: key, to: val })), opt = of => one(of.k === 'fn' ? `(${of.key})?` : `${of.key}?`, () => ({ k: 'opt', of }));
 /** What a failing call has before try or else unwraps it. */
 export const res = (ok, err) => one(`${ok.key} ! ${err.key}`, () => ({ k: 'res', ok, err }));
 /** params: [{ mode: 'read' | 'mut' | 'take', t }] */
 export const fn = (params, ret, err = null) => one(`fn(${params.map(p => (p.mode === 'read' ? '' : p.mode + ' ') + p.t.key).join(', ')}) -> ${ret.key}${err ? ` ! ${err.key}` : ''}`, () => ({ k: 'fn', params, ret, err }));
-/** Structs and enums start empty and get filled in, because they can contain themselves. name is what people see: shapes.Pair[Int, Str]. */
-export const struct = name => one(name, () => ({ k: 'struct', name, fields: [], drop: null, text: null }));   // fields: [{ name, t, boxed }], drop/text: FnInst id
-export const enumeration = name => one(name, () => ({ k: 'enum', name, variants: [], text: null }));          // variants: [{ name, fields: [{ name, t, boxed }] }]
-export const show = t => t.key;
+/** Structs and enums start empty and get filled in, because they can contain themselves. name is what people see: shapes.Pair[Int, Str]. id tells apart two types with the same name. */
+export const struct = (name, id = name) => one(id, () => ({ k: 'struct', name, fields: [], drop: null, text: null }));   // fields: [{ name, t, boxed }], drop/text: FnInst id
+export const enumeration = (name, id = name) => one(id, () => ({ k: 'enum', name, variants: [], text: null }));          // variants: [{ name, fields: [{ name, t, boxed }] }]
+/** How a type is written in Magic. */
+export function show(t) {
+  if (t.k === 'struct' || t.k === 'enum') return t.name; if (t.k === 'list') return `List[${show(t.of)}]`; if (t.k === 'map') return `Map[${show(t.from)}, ${show(t.to)}]`;
+  if (t.k === 'opt') return t.of.k === 'fn' ? `(${show(t.of)})?` : `${show(t.of)}?`; if (t.k === 'res') return `${show(t.ok)} ! ${show(t.err)}`; if (t.k !== 'fn') return t.key;
+  return `fn(${t.params.map(p => (p.mode === 'read' ? '' : p.mode + ' ') + show(p.t)).join(', ')})${t.ret.k === 'unit' ? '' : ` -> ${show(t.ret)}`}${t.err ? ` ! ${show(t.err)}` : ''}`;
+}
 
 /** Does it copy by itself? Call after every struct and enum it mentions has been filled in. */
 export function plain(t, busy = new Set()) {

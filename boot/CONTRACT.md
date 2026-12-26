@@ -111,3 +111,17 @@ One self-contained C11 file that starts with `#include "magic.h"` (or its text, 
 ## magic.js
 
 The command from SPEC section 10. Finds a C compiler (`$CC`, clang, gcc, cc), builds in a temp folder, passes exit codes through.
+
+## What the safety review decided (tests/REVIEW.md, all 19 points)
+
+`SPEC.md` has the rules. These are for the people writing the compiler:
+
+- A view carries the set of paths it may point into, through fields, indexes, slices, `trim`, `first`, `get` and `else`. Freeze every one of them.
+- `emit` keeps the owner of a view alive: a fresh value under a chain of views is freed once, after the statement or the block that uses the view.
+- Arguments, list items and fields that are already worked out own their value until the call or the constructor takes over. `try`, `return`, `fail`, `break` and `continue` in a later one free them.
+- `move` of a field path frees the other fields on the way. `switch` with `take` moves out the bound fields and frees the ignored ones.
+- `set` and `setop` work out the value, then the place, once. When the value is a view into the same variable, `check` refuses it.
+- Two types with the same name in different files are different types: pass an id as the second argument of `struct` and `enumeration` in `types.js`. `key` is for telling types apart, `show` is for people.
+- A specialisation that is already being made is reused. Stop at 64 types deep with an error at the first use.
+- An inclusive range stops at its end before adding one. A slice of a slice checks against the slice. Sizes are checked before they are multiplied.
+- `sort_by` never reads outside the list and never holds an element twice, whatever the comparison says.

@@ -1,0 +1,8 @@
+{
+  "Main function": { "prefix": "main", "body": ["fn main() {", "\t$0", "}"] },
+  "Function": { "prefix": "fn", "body": ["fn $1($2) {", "\t$0", "}"] },
+  "Struct": { "prefix": "struct", "body": ["struct $1 {", "\t$2: $3", "}"] },
+  "Enum": { "prefix": "enum", "body": ["enum $1 {", "\t$0", "}"] },
+  "For loop": { "prefix": "for", "body": ["for $1 in $2 {", "\t$0", "}"] },
+  "Test": { "prefix": "test", "body": ["test \"$1\" {", "\tassert $0", "}"] }
+}

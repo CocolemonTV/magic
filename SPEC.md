@@ -17,8 +17,8 @@ fn count_words(text: Str) -> List[Word] {
         counts[word.copy()] = (counts.get(word) else 0) + 1
     }
     var words: List[Word] = []
-    for text, count in counts {
-        words.push(Word(text: text.copy(), count: count))
+    for word, count in counts {
+        words.push(Word(text: word.copy(), count: count))
     }
     words.sort_by(more_common)
     return words
@@ -62,13 +62,13 @@ A method's receiver needs no word at the call: `list.push(1)` changes `list`, so
 
 **Nothing moves under a view.** Arguments and operands run left to right. Once a view of an owning value or a `mut` argument has been worked out, nothing later in the same call or expression may change or take the variable it starts from: `both(names[0], grow(mut names))` is an error. In `place = value` the value is worked out first, then the place.
 
-**Choosing between views.** `names.first() else "nobody"` is a view when both sides are (a text literal counts as either). `if` and `match` used as values always make a fresh value, so their blocks need `take` or `.copy()` for owning types.
+**Choosing between views.** `names.first() else "nobody"` is a view when both sides are (a text literal counts as either), and it freezes everything it might point into. For owning types, a view on one side and a fresh value on the other is an error that suggests `.copy()`. `if` and `match` used as values always make a fresh value, so their blocks need `take` or `.copy()` for owning types.
 
-**Frozen while viewed.** `for x in list`, `if let x = view` and `match view` bind names straight into the value. Until that block ends, the variable it came from can't be changed, moved or passed as `mut`. `for mut x in list` allows changing `x` but not touching `list`.
+**Frozen while viewed.** `for x in list`, `if let x = view` and `match view` bind names straight into the value. `while let` too. Until that block ends, the path it came from can't be changed, moved or passed as `mut`, and neither can anything that contains it. Other fields are free: `for item in state.items { state.count += 1 }` is fine. `for mut x in list` allows changing `x` but not touching `list`. A fresh value that a view points into lives until the block ends, or until the end of the statement when there is no block.
 
-**A part can't be taken** out of a list, map, `mut`/look parameter or view: `take list[0]` is an error (use `.remove(0)`, `.pop()`). `take point.name` of a local variable is allowed and the whole variable counts as gone afterwards.
+**A part can't be taken** out of a list, map, `mut`/look parameter or view: `take list[0]` is an error (use `.remove(0)`, `.pop()`). `take point.name` of a local variable is allowed: the other fields are freed right there and the whole variable counts as gone.
 
-**Moves follow the flow.** Gone in one branch means gone after the `if`. Taking a variable declared outside a loop, inside the loop, is an error unless the loop always leaves or gives it a new value first.
+**Moves follow the flow.** Gone in one branch means gone after the `if`. The same goes for the skipped side of `and`, `or` and `else`, and for every `break` and `continue`. Taking a variable declared outside a loop, inside the loop, is an error unless the loop always leaves or gives it a new value first.
 
 Since nothing can point at anything else, freed memory can't be reached and two threads can't see the same changing value. That is the whole safety argument.
 
@@ -80,7 +80,7 @@ Items: `use`, `fn`, `struct`, `enum`, `const`, `test`, `extern fn`. Order doesn'
 
 Newlines end statements. A line continues when it ends inside `(` or `[`, or after a binary operator, comma or `=`, or when the next line starts with `.`. There are no semicolons. Comments are `//`, and `///` documents the item below.
 
-**Names are checked:** types and variants start with a capital, everything else with a small letter. `const` may be ALL_CAPS. Shadowing a variable in the same function is an error. An unused variable, `use` or result of type `T?`/failing call is an error; `_` throws a value away (`_ = f()`). `_` also works as a loop name.
+**Names are checked:** types and variants start with a capital, everything else with a small letter. `const` may be ALL_CAPS. An inner block may reuse a name (`if let port = port { }`), the same block may not. An unused variable, `use` or result of type `T?`/failing call is an error; `_` throws a value away (`_ = f()`). `_` also works as a loop name and as a parameter name.
 
 ## 3. Types
 
@@ -89,7 +89,7 @@ Newlines end statements. A line continues when it ends inside `(` or `[`, or aft
 - Number literals take the type that is wanted, else `Int` or `Float`: `let x: U8 = 200`. `1_000`, `0xff`, `0b101`, `1.5`, `2e9`. A literal that doesn't fit is a compile error. `'a'` is a `U8`; escapes `'\n' '\t' '\r' '\0' '\\' '\'' '\x41'`.
 - Numbers never convert by themselves. `Int(x)`, `U8(x)`, `Float(x)` convert, and trap when the value doesn't fit (`Int(2.9)` is 2; NaN traps). `U8.wrap(x)` keeps the low bits.
 - `+ - *` trap on overflow, `/ %` trap on zero (and on `min / -1`). They round toward zero. `+% -% *%` wrap around. `<< >>` trap when the shift is out of range. Floats follow IEEE.
-- `T` becomes `T?` by itself where a `T?` is wanted. `none` is the empty one. `T??` is not allowed.
+- `T` becomes `T?` by itself where a `T?` is wanted. `none` is the empty one. `T??` is not allowed, also not through generics: `first()` on a `List[Int?]` is an error, use `xs[0]`.
 - `==` and `!=` compare whole values for every type except fn values. `< <= > >=` work on numbers, `Bool` and `Str` (bytes).
 - `Str` is bytes, normally UTF-8. `s[i]` is a `U8`, `s.len()` counts bytes.
 - Map keys: integers, `Bool`, `Str`, and structs and enums made of those. A map remembers the order things were added.
@@ -119,13 +119,14 @@ enum Shape {
 }
 ```
 
-- Make a struct with every field named: `Point(x: 1.0, y: 2.0)`. Fields with a default can be left out.
+- Make a struct with every field named: `Point(x: 1.0, y: 2.0)`. Fields with a default can be left out. A default is worked out again each time and can use literals, `const`s and functions, not other fields or the caller's variables.
 - Make a variant with `Shape.Circle(2.0)`, `Shape.Rect(w: 1.0, h: 2.0)`, or `.Circle(2.0)` where a `Shape` is wanted. Names are optional for variants, order is not.
 - A type may contain itself through an enum payload, a `T?` field, a `List` or a `Map`: `struct Node { value: Int  left: Node?  right: Node? }`. The compiler puts it on the heap; you never see that. A struct that directly contains itself is an error.
-- `fn drop(mut self)` runs just before the value is freed. A type with `drop` can't be `.copy()`d or taken apart.
+- `fn drop(mut self)` runs just before the value is freed, then its fields are freed. Only structs can have one. Nobody can call it by hand, it can't fail, and it can't replace `self` as a whole. A type with `drop`, or with one anywhere inside, can't be copied in any way (`.copy()`, `List.filled`, `values()`), and can't be taken apart.
+- A `const` is only ever looked at. `take` on one is an error.
 - `fn text(self) -> Str`, if there is one, is what `"{x}"` and `print` use. Otherwise: `Point(x: 1.0, y: 2.0)`, `Rect(w: 1.0, h: 2.0)`, `Empty`, `[1, 2]`, `["a": 1]`, `none`. A `Str` inside another value prints in quotes with escapes. Floats print the shortest text that reads back the same, always with `.0` or an exponent; `inf`, `-inf`, `nan`.
 
-**Generics.** `fn largest[T](items: List[T]) -> T`, `struct Pair[A, B] { a: A  b: B }`. Type arguments are worked out from the arguments, or written: `Pair[Int, Str](a: 1, b: "x")`, `empty[Int]()`. The body is checked for each set of types it is used with; an error says which use caused it.
+**Generics.** `fn largest[T](items: List[T]) -> T`, `struct Pair[A, B] { a: A  b: B }`. Type arguments are worked out from the arguments, or written: `Pair[Int, Str](a: 1, b: "x")`, `empty[Int]()`. The body is checked for each set of types it is used with; an error says which use caused it. Types that would grow forever (`grow([x])` inside `grow`) are an error.
 
 ## 4. Statements
 
@@ -133,10 +134,10 @@ enum Shape {
 let x = 1               // never changes
 var y: Int = 2          // changes
 y = 3
-y += 1                  // += -= *= /= %= and Str += Str
+y += 1                  // += -= *= /= %= and Str += Str. The right side is worked out first
 point.x = 1.0
 list[0] = 5             // traps past the end
-map["a"] = 1            // adds or replaces. The key is taken.
+map["a"] = 1            // adds or replaces. The key is taken. map["a"] += 1 needs it to be there
 
 if a > 1 and not done { } else if b { } else { }
 if let word = words.first() { }      // runs when it isn't none
@@ -212,16 +213,18 @@ together {
 print("{left + right}")
 ```
 
-Every line in `together` is a call (with or without `let x =`), and each runs on its own thread. The block ends when all are done, and the names are usable after it. A line may look at anything. If one line changes or takes something, no other line may touch it. The compiler checks that with the rules from section 1, so there are no data races. `try` and `else` aren't allowed on these lines; a failing call is an error there for now.
+Every line in `together` is a call (with or without `let x =`), and each runs on its own thread. The block ends when all are done, and only then can the names be used. A line may look at anything. If one line changes or takes something, no other line may touch it, however deep inside its arguments. Two indexes into the same list count as the same place. The compiler checks that with the rules from section 1, so there are no data races. `try` and `else` aren't allowed on these lines; a failing call is an error there for now.
 
 ## 9. Tests and C
 
 `test "adds up" { assert total([1, 2]) == 3 }` runs with `magic test file.magic`. A failed `assert a == b` prints both sides.
 
 ```magic
-extern fn cos(x: Float) -> Float          // a C function. Plain types and Str only (Str arrives as const char *)
+extern fn cos(x: Float) -> Float          // a C function. Plain types and Str only
 wild { let y = cos(1.0) }                 // calling one needs wild: C can do anything
 ```
+
+A `Str` arrives in C as a `const char *` that lives until the call returns; one with a zero byte inside traps. C functions can't return a `Str` and can't be used as fn values.
 
 `magic build` passes `--link m` style flags on to the C compiler.
 

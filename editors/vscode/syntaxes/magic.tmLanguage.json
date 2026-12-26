@@ -1,0 +1,134 @@
+{
+  "name": "Magic",
+  "scopeName": "source.magic",
+  "patterns": [
+    {
+      "name": "comment.line.documentation.magic",
+      "match": "///.*$"
+    },
+    {
+      "name": "comment.line.double-slash.magic",
+      "match": "//.*$"
+    },
+    {
+      "name": "string.quoted.double.magic",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "include": "#escape"
+        },
+        {
+          "name": "constant.character.escape.magic",
+          "match": "\\{\\{|\\}\\}"
+        },
+        {
+          "name": "meta.interpolation.magic",
+          "contentName": "meta.embedded.inline.magic",
+          "begin": "\\{",
+          "end": "\\}",
+          "patterns": [
+            {
+              "include": "$self"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "string.quoted.single.magic",
+      "begin": "'",
+      "end": "'|$",
+      "patterns": [
+        {
+          "include": "#escape"
+        }
+      ]
+    },
+    {
+      "begin": "\\b(enum)\\s+([A-Z]\\w*)(?:\\[[^\\]]*\\])?\\s*\\{",
+      "end": "\\}",
+      "patterns": [
+        {
+          "name": "constant.other.variant.magic",
+          "match": "\\b[A-Z]\\w*"
+        },
+        {
+          "begin": "\\(",
+          "end": "\\)",
+          "patterns": [
+            {
+              "include": "$self"
+            }
+          ]
+        },
+        {
+          "include": "$self"
+        }
+      ],
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.declaration.magic"
+        },
+        "2": {
+          "name": "entity.name.type.magic"
+        }
+      }
+    },
+    {
+      "begin": "\\{",
+      "end": "\\}",
+      "patterns": [
+        {
+          "include": "$self"
+        }
+      ]
+    },
+    {
+      "name": "invalid.deprecated.wild.magic",
+      "match": "\\bwild\\b"
+    },
+    {
+      "name": "keyword.control.magic",
+      "match": "\\b(?:use|pub|fn|struct|enum|const|test|extern|let|var|mut|take|self|if|else|while|for|in|break|continue|return|match|fail|try|and|or|not|assert|together)\\b"
+    },
+    {
+      "name": "constant.language.magic",
+      "match": "\\b(?:true|false|none)\\b"
+    },
+    {
+      "name": "constant.numeric.magic",
+      "match": "\\b(?:0[xX][\\da-fA-F_]+|0[bB][01_]+|\\d[\\d_]*(?:\\.\\d[\\d_]*)?(?:[eE][+-]?\\d[\\d_]*)?)\\b"
+    },
+    {
+      "match": "\\b[a-z]\\w*\\.([A-Z]\\w*)",
+      "captures": {
+        "1": {
+          "name": "entity.name.type.magic"
+        }
+      }
+    },
+    {
+      "name": "constant.other.variant.magic",
+      "match": "(?<=\\.)[A-Z]\\w*"
+    },
+    {
+      "name": "storage.type.magic",
+      "match": "\\b(?:Int|I8|I16|I32|U8|U16|U32|U64|Float|F32|Bool|Str|List|Map)\\b"
+    },
+    {
+      "name": "entity.name.type.magic",
+      "match": "\\b[A-Z]\\w*"
+    },
+    {
+      "name": "entity.name.function.magic",
+      "match": "\\b[a-z]\\w*(?=\\s*(?:\\[[\\w,? \\t]+\\]\\s*)?\\()"
+    }
+  ],
+  "repository": {
+    "escape": {
+      "name": "constant.character.escape.magic",
+      "match": "\\\\(?:[ntr0\\\\\"']|x[\\da-fA-F]{2}|u\\{[\\da-fA-F]+\\})"
+    }
+  }
+}
