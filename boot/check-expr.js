@@ -13,6 +13,7 @@ export function coerce(c, a, x, want) {
 
 export function checkExpr(c, a, want = null, options = {}) {
   const x = raw(c, a, want, options);
+  c.p.seen?.(a, x.t);
   if (!options.project) access(c, x, a);
   if (x.t.k === 'res' && !options.failing)
     throw oops(a, `This call can fail with ${quote(x.t.err)}.`, 'Use `try` to pass the error on, `else` to handle it, or `_ =` to discard it.');

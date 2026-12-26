@@ -2,6 +2,7 @@
 // everything is a deep copy, always. It knows nothing about check.js or emit.js. It covers what make.js writes and what people
 // try on the website, and throws on anything else instead of guessing.
 import { parse } from '../../boot/parse.js';
+import { STR } from '../../boot/types.js';
 
 let copied = 0;   // a loop that grows a list for ever would run out of memory long before it ran out of steps
 const clone = v => v === null || typeof v !== 'object' ? v : ++copied > 2_000_000 || (copied += v.list?.length ?? 0) > 2_000_000 ? lost() : v.list ? { list: v.list.map(clone) } : v.map ? { map: new Map([...v.map].map(([k, [a, b]]) => [k, [clone(a), clone(b)]])) } : { ...v, f: v.f.map(([n, x]) => [n, clone(x)]) };
@@ -27,8 +28,11 @@ function sum(op, a, b) {
     case '==': return same(a, b); case '!=': return !same(a, b); case '<': return a < b; case '>': return a > b; case '<=': return a <= b; case '>=': return a >= b; } throw new Error(op);
 }
 
+/** A Str? shows in quotes, and only the checker knows which one is a Str?. Give this to check as `seen`, and the map to expected. */
+export const note = quoted => (a, t) => { const k = key(a), is = t.k === 'opt' && t.of === STR; quoted.set(k, quoted.has(k) && quoted.get(k) !== is ? null : is); };
+const key = n => `${n.line}:${n.col}:${n.k}`;
 /** → { out: [lines], end: 'ok' | 'trap' | 'failed', why }. careful: for programs make.js didn't write. */
-export function expected(src, careful) {
+export function expected(src, careful = false, quoted = null) {
   const file = parse(src, 'x.magic'), fns = new Map(), types = new Map(), variants = new Map(), out = []; let steps = 0; copied = 0;
   for (const i of file.items) { if (i.k === 'Fn') fns.set(i.name, i); if (i.k === 'Struct') types.set(i.name, i); if (i.k === 'Enum') { types.set(i.name, i); for (const v of i.variants) variants.set(v.name, v); } }
   if (careful) known(file.items, new Set([...types.keys(), ...file.items.flatMap(i => [...i.generics ?? [], ...(i.fns ?? []).flatMap(f => f.generics ?? [])]).map(g => g.name ?? g)]));
@@ -50,11 +54,12 @@ export function expected(src, careful) {
     if (on.map) { const k = text(at, true); return { get: () => (up.get().map.get(k) ?? trap('missing key'))[1], set: v => { const m = up.get().map; m.set(k, [m.get(k)?.[0] ?? at, v]); } }; }
     const i = Number(at); const ok = () => { const l = up.get().list; if (i < 0 || i >= l.length) trap('index'); return l; }; return { get: () => ok()[i], set: v => { ok()[i] = v; } };
   }
+  const say = (n, env) => { const q = quoted?.get(key(n)); return q === null ? lost() : text(value(n, env), q); };   // null: a Str? in one use of a generic function and not in another
   const value = (n, env) => clone(raw(n, env)), fails = n => n.k === 'Call' && !!fns.get(n.of.k === 'Index' ? n.of.of.name : n.of.name)?.err;
   function raw(n, env) {
     switch (n.k) {
       case 'Int': return n.value; case 'Bool': return n.value; case 'None': return null; case 'Unit': return null;
-      case 'Text': { const t = n.parts.map(p => typeof p === 'string' ? p : text(value(p, env))).join(''); return weigh(t); }
+      case 'Text': { const t = n.parts.map(p => typeof p === 'string' ? p : say(p, env)).join(''); return weigh(t); }
       case 'Slice': { const v = raw(n.of, env), all = v.list ?? v, from = n.from ? Number(value(n.from, env)) : 0, to = n.to ? Number(value(n.to, env)) + (n.closed ? 1 : 0) : all.length; if (from < 0 || to < from || to > all.length) trap('slice'); return v.list ? { list: all.slice(from, to) } : v.slice(from, to); }
       case 'Take': { const r = place(n.of, env), v = r.get(); let root = n.of; while (root.k === 'Dot') root = root.of; find(root.name, env).gone = true; return v; }
       case 'Try': try { return raw(n.of, env); } catch (e) { if ('fail' in e) throw { up: e.fail }; throw e; } case 'List': return { list: n.items.map(x => value(x, env)) };
@@ -75,7 +80,7 @@ export function expected(src, careful) {
     const here = p => { p.get(); return p; };   // a bad index stops the program before the call, not in it
     const pass = ps => n.args.map((a, i) => ps[i].mode === 'mut' ? here(place(a.value.of, env)) : cell(value(a.value, env)));
     if (f.k === 'Name') {
-      if (f.name === 'print') { out.push(weigh(text(arg(0)))); return null; } if (f.name === 'trap') trap(arg(0));
+      if (f.name === 'print') { out.push(weigh(say(n.args[0].value, env))); return null; } if (f.name === 'trap') trap(arg(0));
       if (!fns.has(f.name)) { if (f.name === 'min' || f.name === 'max') { const [a, b] = [arg(0), arg(1)]; return (f.name === 'min' ? b < a : b > a) ? b : a; } if (f.name === 'abs') { const v = arg(0); return v < 0 ? fit(-v) : v; } unknown(f.name); } const fn = fns.get(f.name); return call(fn, pass(fn.params));
     }
     if (f.k === 'Index') { const fn = fns.get(f.of.name); return call(fn, pass(fn.params)); }

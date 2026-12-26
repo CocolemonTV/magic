@@ -11,7 +11,7 @@ const grammar = JSON.parse(read(new URL('./vscode/syntaxes/magic.tmLanguage.json
 function* files(folder) {
   for (const entry of readdirSync(folder, { withFileTypes: true })) {
     const path = join(folder, entry.name)
-    if (entry.isDirectory() && entry.name !== '.git') yield* files(path)
+    if (entry.isDirectory() && !['.git', '.cache'].includes(entry.name)) yield* files(path)
     if (entry.isFile() && path.endsWith('.magic')) yield path
   }
 }

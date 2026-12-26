@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { make } from './make.js';
 import { mutate } from './mutate.js';
-import { expected } from './oracle.js';
+import { expected, note } from './oracle.js';
 import { check } from '../../boot/check.js';
 import { emit } from '../../boot/emit.js';
 
@@ -18,7 +18,7 @@ const SAFE = ['-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recove
 /** What check.js says: null, { refused } or { crash } */
 function checked(src) { try { check('p.magic', (n, from) => from ? null : { file: n, text: src }); return null; } catch (e) { return e.ours ? { refused: e.what ?? e.message ?? String(e) } : { crash: String(e.stack ?? e).split('\n').slice(0, 3).join(' ') }; } }
 /** What should happen: { out, end } or { odd } when the oracle can't say, or { hole } when it saw a program use something it gave away. */
-function wanted(src) { try { return expected(src); } catch (e) { const m = e.message ?? JSON.stringify(e); return /given away/.test(m) ? { hole: m } : /got lost|call stack|string length/.test(m) ? { odd: m } : { hole: `the oracle broke: ${m}` }; } }
+function wanted(src) { try { const quoted = new Map(); check('p.magic', (n, from) => from ? null : { file: n, text: src }, { seen: note(quoted) }); return expected(src, false, quoted); } catch (e) { const m = e.message ?? JSON.stringify(e); return /given away/.test(m) ? { hole: m } : /got lost|call stack|string length/.test(m) ? { odd: m } : { hole: `the oracle broke: ${m}` }; } }
 
 function build(srcs, flags, name) {
   const files = new Map(srcs.map((s, i) => [`p${i}`, s.replace('\nfn main() {', '\npub fn go() {')]));
@@ -33,8 +33,7 @@ function outcome(bin, i, want) {
   const san = /(?:AddressSanitizer: |runtime error: )([^\n(]*)/.exec(err); if (san) return { kind: `memory: ${san[1].replace(/0x\w+|\d+/g, '#').trim().slice(0, 60)}`, more: err.slice(0, 1500) };
   if (p.error || p.signal) return { kind: `died: ${p.signal ?? p.error.code}`, more: err.slice(0, 500) }; if (p.status === 71) return { kind: 'leak', more: err };
   const code = want.end === 'trap' ? 70 : 0; if (p.status !== code) return { kind: `exit ${p.status}, not ${code}`, more: `${err}\nwanted ${want.why ?? ''}` };
-  // The oracle has no types, so it can't know that a Str? prints in quotes.
-  const bare = l => l?.replace(/["\\]/g, ''), out = all.filter(l => !l.startsWith('~')).map(bare); want = { ...want, out: want.out.map(bare) }; const at = want.out.findIndex((l, i) => l !== out[i]); if (at >= 0 || out.length !== want.out.length) { const a = want.out.join('\n'), b = out.join('\n'); if (a !== b) return { kind: 'wrong output', more: `line ${at}\nwanted ${want.out[at]}\ngot    ${out[at]}` }; }
+  const out = all.filter(l => !l.startsWith('~')); const at = want.out.findIndex((l, i) => l !== out[i]); if (at >= 0 || out.length !== want.out.length) { const a = want.out.join('\n'), b = out.join('\n'); if (a !== b) return { kind: 'wrong output', more: `line ${at}\nwanted ${want.out[at]}\ngot    ${out[at]}` }; }
   if (!code) { const born = all.filter(l => l[0] === '+').map(l => l.slice(1)).sort().join(), dead = all.filter(l => l[0] === '~').map(l => l.slice(1)).sort().join(); if (born !== dead) return { kind: 'drop ran the wrong number of times', more: `made ${born}\ndropped ${dead}` }; } return null;
 }
 /** Judges one program from start to end. strict: being refused is a find too. */

@@ -219,9 +219,9 @@ function constant(c, d, at) {
   return c.constant ? d.checked : constantView({ ...d.checked });
 }
 
-export function check(entryFile, load, { test = false } = {}) {
+export function check(entryFile, load, { test = false, seen = null } = {}) {
   const core = { types: [], fns: [], tests: [], main: null, externs: [], usesThreads: false };
-  const p = { core, idSpace: ++compilation, id: 0, depth: 0, modules: new Map(), types: new Map(), info: new Map(), locals: new Map(),
+  const p = { core, seen, idSpace: ++compilation, id: 0, depth: 0, modules: new Map(), types: new Map(), info: new Map(), locals: new Map(),
     maps: new Map(), levels: new Map(), jobs: [], pending: [], unused: [], expr: checkExpr, resolve, hint, coerce, constant, choice, block,
     discard, lambda, specialize: signature, methods: (t, at) => methods(p, t, at), initializer: (t, i) => initializer(p, t, i),
     signature: (f, at) => functionOf({ p }, f.params.map(l => ({ mode: l.mode === 'own' ? 'take' : l.mode, t: l.t })), f.ret, f.err, at) };
