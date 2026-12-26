@@ -1,0 +1,5 @@
+// trap: overflow
+fn main() {
+    let n: I32 = 2_000_000_000
+    print((n * 3) * 0)
+}

@@ -1,0 +1,9 @@
+fn main() {
+    var rows = [[1, 2], [3]]
+    for mut row in rows {
+        for mut n in row {
+            n *= 2
+        }
+    }
+    print(rows)
+}

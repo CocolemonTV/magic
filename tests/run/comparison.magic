@@ -1,0 +1,8 @@
+fn main() {
+    print(false < true)
+    print(true >= true)
+    print(8 <= 7)
+    print("abc" < "abd")
+    print("a" < "aa")
+    print("é" > "z")
+}

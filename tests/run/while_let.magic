@@ -1,0 +1,7 @@
+fn main() {
+    var names = ["Ada", "Bea", "Cal"]
+    while let name = names.pop() {
+        print(name)
+    }
+    print(names.is_empty())
+}

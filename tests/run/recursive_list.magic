@@ -1,0 +1,16 @@
+struct Folder {
+    name: Str
+    children: List[Folder]
+}
+
+fn walk(folder: Folder) {
+    print(folder.name)
+    for child in folder.children {
+        walk(child)
+    }
+}
+
+fn main() {
+    let folder = Folder(name: "root", children: [Folder(name: "leaf", children: [])])
+    walk(folder)
+}

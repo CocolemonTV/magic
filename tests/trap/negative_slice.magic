@@ -1,0 +1,5 @@
+// trap: slice
+fn main() {
+    let s = "tea"
+    print(s[-1..2])
+}

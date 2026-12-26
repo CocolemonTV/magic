@@ -1,0 +1,6 @@
+fn main() {
+    print(U8.wrap(258))
+    print(U8.wrap(-1))
+    print(I8.wrap(255))
+    print(U16.wrap(65539))
+}

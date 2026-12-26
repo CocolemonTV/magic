@@ -1,0 +1,13 @@
+fn main() {
+    var sum = 0
+    for word in ["3", "four", "5"] {
+        let n = word.to_int() else continue
+        sum += n
+    }
+    print(sum)
+    var xs = [1, 2]
+    while true {
+        let n = xs.pop() else break
+        print(n)
+    }
+}

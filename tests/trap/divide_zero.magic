@@ -1,0 +1,5 @@
+// trap: division by zero
+fn main() {
+    let divisor = 0
+    print(9 / divisor)
+}

@@ -1,0 +1,15 @@
+struct Pair {
+    left: Str
+    right: Str
+}
+
+fn change(mut a: Str, mut b: Str) {
+    a += "1"
+    b += "2"
+}
+
+fn main() {
+    var pair = Pair(left: "a", right: "b")
+    change(mut pair.left, mut pair.right)
+    print(pair)
+}

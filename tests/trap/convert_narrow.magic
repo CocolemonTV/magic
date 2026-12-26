@@ -1,0 +1,5 @@
+// trap: conversion
+fn main() {
+    let n = 256
+    print(U8(n))
+}

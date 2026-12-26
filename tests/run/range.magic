@@ -1,0 +1,13 @@
+fn main() {
+    var sum = 0
+    for i in 1..5 {
+        sum += i
+    }
+    for j in 1..=5 {
+        sum += j
+    }
+    for _ in 0..0 {
+        print("empty")
+    }
+    print(sum)
+}

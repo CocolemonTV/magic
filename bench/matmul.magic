@@ -1,0 +1,30 @@
+fn main() {
+    let input = args()
+    let n = input[0].to_int() else trap("Expected a number")
+    let size = n * n
+    var a = List.filled(size, 0.0)
+    var b = List.filled(size, 0.0)
+    var out = List.filled(size, 0.0)
+    for i in 0..size {
+        a[i] = Float(i % 17) / 16.0
+        b[i] = Float(i % 13) / 2048.0
+    }
+    for _ in 0..3 {
+        for r in 0..n {
+            let row = r * n
+            for j in 0..n {
+                var dot = 0.0
+                for k in 0..n {
+                    dot += a[row + k] * b[k * n + j]
+                }
+                out[row + j] = dot
+            }
+        }
+        let tmp = take a
+        a = take out
+        out = take tmp
+    }
+    var sum = 0.0
+    for value in a { sum += value }
+    print(Int(sum * 1000000.0))
+}

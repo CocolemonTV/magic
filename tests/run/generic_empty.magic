@@ -1,0 +1,10 @@
+fn empty[T]() -> List[T] = []
+
+fn main() {
+    var a = empty[Int]()
+    var b = empty[Str]()
+    a.push(5)
+    b.push("yes")
+    print(a)
+    print(b)
+}

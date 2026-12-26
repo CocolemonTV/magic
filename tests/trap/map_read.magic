@@ -1,0 +1,5 @@
+// trap: missing map key
+fn main() {
+    let m = ["one": 1]
+    print(m["two"])
+}

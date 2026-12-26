@@ -1,0 +1,6 @@
+// trap: index 2
+fn main() {
+    var xs = [1, 2]
+    xs.swap(1, 2)
+    print(xs)
+}

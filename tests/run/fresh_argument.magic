@@ -1,0 +1,5 @@
+fn main() {
+    var sizes = [7, 9]
+    sizes.push(sizes.len())
+    print(sizes)
+}

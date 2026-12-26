@@ -1,0 +1,4 @@
+fn main() {
+    print(0xff + 0b101 + 1_000)
+    print(1.5 + 2e2)
+}

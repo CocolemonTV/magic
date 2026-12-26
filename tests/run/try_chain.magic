@@ -1,0 +1,26 @@
+enum Problem {
+    Invalid(message: Str)
+}
+
+fn parse_number(s: Str) -> Int ! Problem {
+    let n = s.to_int() else fail .Invalid(s.copy())
+    return n
+}
+
+fn double(s: Str) -> Int ! Problem {
+    let n = try parse_number(s)
+    return n * 2
+}
+
+fn next(s: Str) -> Int ! Problem {
+    return (try double(s)) + 1
+}
+
+fn main() {
+    print(next("6") else 0)
+    let bad = next("oops") else (e) {
+        print(e)
+        99
+    }
+    print(bad)
+}

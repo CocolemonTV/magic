@@ -1,0 +1,5 @@
+// trap: conversion
+fn main() {
+    let n = 1e50
+    print(F32(n))
+}

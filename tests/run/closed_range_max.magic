@@ -1,0 +1,6 @@
+fn main() {
+    let top = 9_223_372_036_854_775_807
+    for n in (top - 1)..=top {
+        print(n)
+    }
+}

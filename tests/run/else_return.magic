@@ -1,0 +1,9 @@
+fn value(s: Str) -> Int {
+    let n = s.to_int() else return 17
+    return n + 1
+}
+
+fn main() {
+    print(value("bad"))
+    print(value("8"))
+}

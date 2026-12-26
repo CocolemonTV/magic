@@ -1,0 +1,26 @@
+struct Word {
+    text: Str
+    count: Int
+}
+
+fn more_common(a: Word, b: Word) -> Bool = a.count > b.count
+
+fn count_words(text: Str) -> List[Word] {
+    var counts: Map[Str, Int] = [:]
+    for word in text.split(" ") {
+        if word.is_empty() { continue }
+        counts[word.copy()] = (counts.get(word) else 0) + 1
+    }
+    var words: List[Word] = []
+    for key, count in counts {
+        words.push(Word(text: key.copy(), count: count))
+    }
+    words.sort_by(more_common)
+    return words
+}
+
+fn main() {
+    for word in count_words("one two  three two three") {
+        print("{word.count} {word.text}")
+    }
+}

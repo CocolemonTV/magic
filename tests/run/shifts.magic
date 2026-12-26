@@ -1,0 +1,8 @@
+fn main() {
+    print(1 << 12)
+    print(64 >> 5)
+    let high: U64 = 1
+    let top = high << 63
+    print(top)
+    print(top >> 63)
+}

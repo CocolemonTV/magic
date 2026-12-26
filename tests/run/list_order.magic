@@ -1,0 +1,9 @@
+fn main() {
+    var letters = ["b", "d", "c", "a"]
+    letters.swap(0, 2)
+    print(letters)
+    letters.reverse()
+    print(letters)
+    letters.sort()
+    print(letters)
+}

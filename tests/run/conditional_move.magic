@@ -1,0 +1,14 @@
+fn use_one(move_it: Bool) {
+    var value = "old".copy()
+    if move_it {
+        let first = take value
+        print(first)
+    }
+    value = "new"
+    print(value)
+}
+
+fn main() {
+    use_one(true)
+    use_one(false)
+}

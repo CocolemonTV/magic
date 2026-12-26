@@ -1,0 +1,6 @@
+fn main() {
+    for i, name in "a,b,c".split(",") {
+        if i == 1 { continue }
+        print("{i} {name}")
+    }
+}

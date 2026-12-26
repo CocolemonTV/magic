@@ -1,0 +1,16 @@
+struct Point {
+    x: Float
+    y: Float = 0.0
+
+    fn zero() -> Point = Point(x: 0.0)
+    fn length(self) -> Float = sqrt(self.x * self.x + self.y * self.y)
+    fn shift(mut self, dx: Float) { self.x += dx }
+}
+
+fn main() {
+    var p = Point.zero()
+    p.shift(3.0)
+    p.y = 4.0
+    print(p)
+    print(p.length())
+}

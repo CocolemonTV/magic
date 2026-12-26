@@ -1,0 +1,6 @@
+fn main() {
+    print(0b1100 & 0b1010)
+    print(0b1100 | 0b1010)
+    print(0b1100 ^ 0b1010)
+    print(~0)
+}

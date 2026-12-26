@@ -1,0 +1,5 @@
+// trap: assert
+fn main() {
+    let ready = false
+    assert ready
+}

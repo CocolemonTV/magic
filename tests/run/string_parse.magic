@@ -1,0 +1,7 @@
+fn main() {
+    print("24".to_int() else -1)
+    print("-17".to_int() else 0)
+    print("3.5".to_float() else 0.0)
+    print("oops".to_float() == none)
+    print("no".to_int() == none)
+}

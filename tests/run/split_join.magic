@@ -1,0 +1,6 @@
+fn main() {
+    let words = "red::green::blue".split("::")
+    print(words)
+    print(words.join(" | "))
+    print("one\ntwo\nthree".lines())
+}

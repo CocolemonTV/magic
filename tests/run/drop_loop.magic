@@ -1,0 +1,13 @@
+struct Step {
+    n: Int
+    fn drop(mut self) { print("leave {self.n}") }
+}
+
+fn main() {
+    for i in 1..=4 {
+        let s = Step(n: i)
+        if s.n < 2 { continue }
+        if s.n == 3 { break }
+        print(s.n)
+    }
+}

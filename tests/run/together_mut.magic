@@ -1,0 +1,11 @@
+fn add(mut n: Int, by: Int) { n += by }
+
+fn main() {
+    var a = 6
+    var b = 5
+    together {
+        add(mut a, 7)
+        add(mut b, 4)
+    }
+    print("{a} {b}")
+}

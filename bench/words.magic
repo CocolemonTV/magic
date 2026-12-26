@@ -1,0 +1,50 @@
+struct Entry {
+    word: Str
+    count: Int
+}
+
+fn before(a: Entry, b: Entry) -> Bool {
+    return a.count > b.count or (a.count == b.count and a.word < b.word)
+}
+
+fn count_word(mut counts: Map[Str, Int], word: Str) {
+    if counts.has(word) {
+        counts[word] += 1
+    } else {
+        counts[word.copy()] = 1
+    }
+}
+
+fn main() {
+    let input = args()
+    let n = input[0].to_int() else trap("Expected a number")
+    var text = ""
+    text.reserve(5 * n)
+    var x = 42
+    for _ in 0..n {
+        x = x * 48271 % 2147483647
+        for k in 0..4 {
+            text.push_byte('a' + U8((x >> (3 * k)) & 7))
+        }
+        text.push_byte(' ')
+    }
+    var counts: Map[Str, Int] = [:]
+    var start = 0
+    for i in 0..text.len() {
+        if text[i] != ' ' { continue }
+        count_word(mut counts, text[start..i])
+        start = i + 1
+    }
+    var top = List.filled(10, Entry(word: "", count: 0))
+    for word, count in counts {
+        var next = Entry(word: word.copy(), count: count)
+        for j in 0..10 {
+            if before(next, top[j]) {
+                let previous = top[j].copy()
+                top[j] = take next
+                next = take previous
+            }
+        }
+    }
+    for item in top { print("{item.count} {item.word}") }
+}

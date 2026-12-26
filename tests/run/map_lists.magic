@@ -1,0 +1,9 @@
+fn main() {
+    var m = ["red": ["a"], "blue": ["b"]]
+    let keys = m.keys()
+    let values = m.values()
+    m["red"][0].push("!")
+    m.clear()
+    print(keys)
+    print(values)
+}

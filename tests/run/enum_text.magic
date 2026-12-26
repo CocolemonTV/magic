@@ -1,0 +1,15 @@
+enum Answer {
+    Yes
+    No
+    fn text(self) -> Str {
+        return match self {
+            .Yes => "yes"
+            .No => "no"
+        }
+    }
+}
+
+fn main() {
+    print(Answer.Yes)
+    print("answer {Answer.No}")
+}

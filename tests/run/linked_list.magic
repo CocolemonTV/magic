@@ -1,0 +1,14 @@
+struct Node {
+    value: Int
+    next: Node?
+}
+
+fn main() {
+    var head: Node? = none
+    for i in 0..100_000 {
+        head = Node(value: i, next: take head)
+    }
+    if let node = head {
+        print(node.value)
+    }
+}

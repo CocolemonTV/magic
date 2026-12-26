@@ -1,0 +1,10 @@
+fn main() {
+    let n = match 7 {
+        1..=10 => {
+            let x = 9
+            x + 1
+        }
+        _ => 0
+    }
+    print(n)
+}

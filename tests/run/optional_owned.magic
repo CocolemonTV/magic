@@ -1,0 +1,14 @@
+fn main() {
+    let maybe: Str? = "one"
+    let other = maybe.copy()
+    if let word = maybe {
+        print(word)
+    }
+    print(other == maybe)
+    let empty: Str? = none
+    if let s = empty {
+        print(s)
+    } else {
+        print("empty")
+    }
+}

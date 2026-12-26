@@ -1,0 +1,9 @@
+struct Directory {
+    files: Map[Str, Directory]
+}
+
+fn main() {
+    var root = Directory(files: [:])
+    root.files["sub"] = Directory(files: [:])
+    print(root.files["sub"].files.len())
+}

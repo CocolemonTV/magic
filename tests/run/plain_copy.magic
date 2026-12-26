@@ -1,0 +1,13 @@
+struct Pixel {
+    x: Int
+    y: Int
+}
+
+fn main() {
+    let original = Pixel(x: 2, y: 4)
+    var other = original
+    other.y = 8
+    print(original)
+    print(other)
+    print(original == other)
+}

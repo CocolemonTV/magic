@@ -1,0 +1,6 @@
+fn main() {
+    let names = ["Eva", "Ray"]
+    print("Names: {names.join(", ")}")
+    print("{{{"hello {names[0]}!"}}}")
+    print("{"n={1 + 2}"}")
+}

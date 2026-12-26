@@ -1,0 +1,5 @@
+// trap: trapped: no port
+fn main() {
+    let port: Int? = none
+    print(port else trap("no port"))
+}

@@ -1,0 +1,7 @@
+fn main() {
+    if let first = read_line() {
+        print("first {first}")
+    }
+    let rest = read_all()
+    print(rest.len())
+}

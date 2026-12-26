@@ -1,0 +1,10 @@
+fn grow(mut words: List[Str]) {
+    words.push("new")
+    words[0].push("!")
+}
+
+fn main() {
+    var names = ["old"]
+    grow(mut names)
+    print(names)
+}

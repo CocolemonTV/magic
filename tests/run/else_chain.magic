@@ -1,0 +1,8 @@
+fn main() {
+    let a: Int? = none
+    let b: Int? = 4
+    let c: Int? = none
+    print(a else (a else (c else (a else (b else 9)))))
+    print(b else (c else 8))
+    print(a else 2 + 3 * 4)
+}

@@ -1,0 +1,19 @@
+struct Row {
+    key: Int
+    pos: Int
+}
+
+fn earlier(a: Row, b: Row) -> Bool = a.key < b.key
+
+fn main() {
+    var rows: List[Row] = []
+    for i in 0..100 {
+        rows.push(Row(key: i % 4, pos: i))
+    }
+    rows.sort_by(earlier)
+    for i, row in rows {
+        assert row.key == i / 25
+        assert row.pos == (i % 25) * 4 + row.key
+    }
+    print(rows.len())
+}

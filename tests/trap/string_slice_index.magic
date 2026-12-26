@@ -1,0 +1,5 @@
+// trap: index 2
+fn main() {
+    let text = "abcd"
+    print(text[1..3][2])
+}

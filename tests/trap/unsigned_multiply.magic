@@ -1,0 +1,5 @@
+// trap: overflow
+fn main() {
+    let a: U16 = 300
+    print(a * a)
+}

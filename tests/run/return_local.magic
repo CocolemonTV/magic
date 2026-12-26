@@ -1,0 +1,11 @@
+fn make(n: Int) -> List[Str] {
+    var words: List[Str] = []
+    for i in 1..=n {
+        words.push("word {i}")
+    }
+    return words
+}
+
+fn main() {
+    print(make(3))
+}

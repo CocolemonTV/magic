@@ -1,0 +1,10 @@
+struct Entry {
+    key: Str
+    value: Str
+}
+
+fn main() {
+    let item = Entry(key: "k".repeat(3), value: "v".repeat(4))
+    let value = take item.value
+    print(value)
+}

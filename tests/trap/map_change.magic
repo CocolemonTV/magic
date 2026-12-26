@@ -1,0 +1,6 @@
+// trap: missing map key
+fn main() {
+    var m: Map[Int, Int] = [:]
+    m[3] += 1
+    print(m)
+}

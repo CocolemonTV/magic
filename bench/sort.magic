@@ -1,0 +1,39 @@
+fn main() {
+    let input = args()
+    let n = input[0].to_int() else trap("Expected a number")
+    var a: List[U64] = []
+    a.reserve(n)
+    var b = List.filled(n, U64(0))
+    var x: U64 = 42
+    for _ in 0..n {
+        x = x *% 6364136223846793005 +% 1442695040888963407
+        a.push(x)
+    }
+    var width = 1
+    while width < n {
+        var lo = 0
+        while lo < n {
+            let mid = min(lo + width, n)
+            let hi = min(lo + 2 * width, n)
+            var i = lo
+            var j = mid
+            for k in lo..hi {
+                if j == hi or (i < mid and a[i] <= a[j]) {
+                    b[k] = a[i]
+                    i += 1
+                } else {
+                    b[k] = a[j]
+                    j += 1
+                }
+            }
+            lo += 2 * width
+        }
+        let tmp = take a
+        a = take b
+        b = take tmp
+        width *= 2
+    }
+    var sum: U64 = 0
+    for value in a { sum = sum *% 31 +% value }
+    print(sum)
+}

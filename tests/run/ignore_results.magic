@@ -1,0 +1,12 @@
+enum Problem {
+    Empty
+}
+
+fn missing() -> Str ! Problem { fail .Empty }
+
+fn main() {
+    _ = missing()
+    var xs = ["gone"]
+    _ = xs.pop()
+    print(xs)
+}

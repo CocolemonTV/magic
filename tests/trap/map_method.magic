@@ -1,0 +1,6 @@
+// trap: missing map key
+fn main() {
+    var m: Map[Str, List[Int]] = [:]
+    m["gone"].push(1)
+    print(m)
+}

@@ -1,0 +1,12 @@
+enum Color {
+    Gray(value: U8)
+    Black
+}
+
+fn main() {
+    let a = Color.Gray(25)
+    var b = a
+    print(a == b)
+    b = Color.Black
+    print(a != b)
+}

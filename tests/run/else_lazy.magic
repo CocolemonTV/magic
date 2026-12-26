@@ -1,0 +1,12 @@
+fn fallback() -> Int {
+    print("fallback")
+    return 7
+}
+
+fn main() {
+    let yes: Int? = 3
+    let no: Int? = none
+    print(yes else fallback())
+    print(no else fallback())
+    print(yes else trap("missing"))
+}

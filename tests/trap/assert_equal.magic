@@ -1,0 +1,6 @@
+// trap: 1234
+fn main() {
+    let a = 1234
+    let b = 5678
+    assert a == b
+}

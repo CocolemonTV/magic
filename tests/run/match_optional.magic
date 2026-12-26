@@ -1,0 +1,11 @@
+fn show(n: Int?) -> Str {
+    return match n {
+        none => "missing"
+        value => "found {value}"
+    }
+}
+
+fn main() {
+    print(show(none))
+    print(show(4))
+}

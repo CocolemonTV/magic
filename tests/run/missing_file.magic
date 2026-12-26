@@ -1,0 +1,10 @@
+fn main() {
+    let text = read_file("missing.txt") else (err) {
+        match err {
+            .NotFound(path) => print(path)
+            _ => print("other")
+        }
+        "default"
+    }
+    print(text)
+}

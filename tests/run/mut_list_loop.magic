@@ -1,0 +1,7 @@
+fn main() {
+    var xs = ["sun", "moon"]
+    for mut x in xs {
+        x.push("!")
+    }
+    print(xs)
+}

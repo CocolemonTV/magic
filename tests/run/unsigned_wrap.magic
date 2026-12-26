@@ -1,0 +1,7 @@
+fn main() {
+    let a: U8 = 255
+    let b: U8 = 0
+    print(a +% 1)
+    print(b -% 1)
+    print(a *% 3)
+}

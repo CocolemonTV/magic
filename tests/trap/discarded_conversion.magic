@@ -1,0 +1,5 @@
+// trap: conversion
+fn main() {
+    let n = 300
+    _ = U8(n)
+}

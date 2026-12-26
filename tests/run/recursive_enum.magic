@@ -1,0 +1,18 @@
+enum Tree {
+    Leaf(n: Int)
+    Fork(left: Tree, right: Tree)
+}
+
+fn sum(t: Tree) -> Int {
+    return match t {
+        .Leaf(n) => n
+        .Fork(a, b) => sum(a) + sum(b)
+    }
+}
+
+fn main() {
+    let tree = Tree.Fork(.Leaf(2), .Fork(.Leaf(4), .Leaf(8)))
+    let other = tree.copy()
+    print(sum(other))
+    print(tree == other)
+}

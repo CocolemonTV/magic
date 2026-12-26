@@ -1,0 +1,20 @@
+enum Choice {
+    Good(n: Int)
+    Bad
+}
+
+enum Problem {
+    Empty
+}
+
+fn attempt(value: Choice) -> Int ! Problem {
+    return match value {
+        .Good(n) => n
+        .Bad => fail .Empty
+    }
+}
+
+fn main() {
+    print(attempt(.Good(42)) else -1)
+    print(attempt(.Bad) else -1)
+}

@@ -1,0 +1,9 @@
+fn main() {
+    var total = 0
+    for b in "ABC" {
+        total += Int(b)
+    }
+    print(total)
+    print("a\0b".len())
+    print("a\0b" != "a\0c")
+}

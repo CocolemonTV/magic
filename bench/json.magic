@@ -1,0 +1,97 @@
+enum Value {
+    Number(x: Int)
+    Text(start: Int, end: Int)
+    Flag(x: Bool)
+    Null
+    Array(children: List[Value])
+    Object(children: List[Value])
+}
+
+fn string(s: Str, mut i: Int) -> Value {
+    assert s[i] == '"'
+    i += 1
+    let start = i
+    while s[i] != '"' { i += 1 }
+    i += 1
+    return Value.Text(start, i - 1)
+}
+
+// Only the generated grammar. Object children alternate keys and values.
+fn parse(s: Str, mut i: Int) -> Value {
+    let ch = s[i]
+    if ch == '"' { return string(s, mut i) }
+    if ch == '[' or ch == '{' {
+        let end = if ch == '[' { ']' } else { '}' }
+        i += 1
+        var children: List[Value] = []
+        while s[i] != end {
+            if children.len() > 0 {
+                assert s[i] == ','
+                i += 1
+            }
+            if ch == '{' {
+                children.push(string(s, mut i))
+                assert s[i] == ':'
+                i += 1
+            }
+            children.push(parse(s, mut i))
+        }
+        i += 1
+        if ch == '[' { return Value.Array(take children) }
+        return Value.Object(take children)
+    }
+    if ch == 't' or ch == 'f' or ch == 'n' {
+        let literal = if ch == 't' { "true" } else if ch == 'f' { "false" } else { "null" }
+        assert s[i..s.len()].starts_with(literal)
+        i += literal.len()
+        if ch == 'n' { return Value.Null }
+        return Value.Flag(ch == 't')
+    }
+    if ch == '-' { i += 1 }
+    let start = i
+    var x = 0
+    while i < s.len() and s[i] >= '0' and s[i] <= '9' {
+        x = x * 10 + Int(s[i] - '0')
+        i += 1
+    }
+    assert i > start
+    if ch == '-' { return Value.Number(-x) }
+    return Value.Number(x)
+}
+
+fn total(children: List[Value]) -> Int {
+    var result = 0
+    for child in children { result += sum(child) }
+    return result
+}
+
+fn sum(v: Value) -> Int {
+    return match v {
+        .Number(x) => x
+        .Array(items) => total(items)
+        .Object(fields) => total(fields)
+        _ => 0
+    }
+}
+
+fn main() {
+    let input = args()
+    let n = input[0].to_int() else trap("Expected a number")
+    var text = "["
+    text.reserve(40 * n + 1)
+    for row in 0..n {
+        if row > 0 { text.push(",") }
+        text.push("{{\"id\":")
+        var d = 100000
+        while d > 0 {
+            text.push_byte('0' + U8((100000 + row) / d % 10))
+            d /= 10
+        }
+        text.push(",\"v\":[-17,true,null,\"abc\"]}}")
+    }
+    text.push("]")
+    var i = 0
+    let root = parse(text, mut i)
+    assert i == text.len()
+    print(sum(root))
+}

@@ -1,0 +1,10 @@
+fn append(take word: Str) -> Str {
+    word.push("!")
+    return word
+}
+
+fn main() {
+    let name = "bird"
+    print(append(take name))
+    print(append("call"))
+}

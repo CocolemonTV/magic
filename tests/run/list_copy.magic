@@ -1,0 +1,8 @@
+fn main() {
+    var rows = [["a"], ["b"]]
+    let saved = rows.copy()
+    rows[1][0].push("c")
+    print(rows)
+    print(saved)
+    print(rows != saved)
+}

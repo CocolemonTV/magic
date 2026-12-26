@@ -1,0 +1,17 @@
+struct Bad {
+    reason: Str
+}
+
+fn divide(n: Int) -> Int ! Bad {
+    if n == 0 { fail Bad(reason: "zero") }
+    return 24 / n
+}
+
+fn main() {
+    let result = divide(0) else (e) {
+        print(e.reason)
+        0
+    }
+    print(result)
+    print(divide(3) else 1)
+}

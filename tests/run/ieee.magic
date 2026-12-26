@@ -1,0 +1,9 @@
+fn main() {
+    let zero = 0.0
+    let infinity = 1.0 / zero
+    let missing = zero / zero
+    print(infinity)
+    print(-infinity)
+    print(missing)
+    print(missing != missing)
+}

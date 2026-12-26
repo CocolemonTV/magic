@@ -1,0 +1,12 @@
+fn main() {
+    var groups = [[" Ada ", " Eve "], [" Kim "]]
+    for group in groups {
+        for name in group {
+            if let head = group.first() {
+                print("{head.trim()} sees {name.trim()}")
+            }
+        }
+    }
+    groups[0][0] = "new"
+    print(groups[0][0])
+}

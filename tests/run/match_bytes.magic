@@ -1,0 +1,9 @@
+fn main() {
+    for b in "a3?9" {
+        print(match b {
+            '0'..='9' => "number"
+            'a' => "a"
+            _ => "other"
+        })
+    }
+}

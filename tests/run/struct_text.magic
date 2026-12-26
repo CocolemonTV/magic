@@ -1,0 +1,11 @@
+struct Code {
+    value: Int
+    fn text(self) -> Str = "id={self.value}"
+}
+
+fn main() {
+    let code = Code(value: 12)
+    print(code)
+    print("got {code}")
+    print(code.text())
+}

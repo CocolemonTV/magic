@@ -1,0 +1,18 @@
+fn total(numbers: List[Int]) -> Int {
+    var sum = 0
+    for n in numbers {
+        sum += n
+    }
+    return sum
+}
+
+fn main() {
+    let numbers = [1, 2, 3, 4, 5]
+    let n = numbers.len()
+    let half = n / 2
+    together {
+        let left = total(numbers[0..half])
+        let right = total(numbers[half..n])
+    }
+    print("{left} {right} {left + right}")
+}

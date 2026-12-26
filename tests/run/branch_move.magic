@@ -1,0 +1,15 @@
+fn pick(first: Bool) -> Str {
+    var s = "left".copy()
+    if first {
+        let saved = take s
+        return saved
+    } else {
+        s += " over"
+    }
+    return s
+}
+
+fn main() {
+    print(pick(true))
+    print(pick(false))
+}

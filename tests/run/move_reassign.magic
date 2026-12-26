@@ -1,0 +1,6 @@
+fn main() {
+    var a = "red".copy()
+    let b = take a
+    a = "blue"
+    print("{b} {a}")
+}

@@ -1,0 +1,6 @@
+// trap: zero
+fn main() {
+    let divisor: U32 = 0
+    let n: U32 = 12
+    print(n % divisor)
+}

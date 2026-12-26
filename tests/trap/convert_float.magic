@@ -1,0 +1,5 @@
+// trap: conversion
+fn main() {
+    let n = 128.0
+    print(I8(n))
+}

@@ -1,0 +1,40 @@
+fn main() {
+    let input = args()
+    let n = input[0].to_int() else trap("Expected a number")
+    var p = List.filled(n, 0)
+    var q = List.filled(n, 0)
+    var count = List.filled(n, 0)
+    for index in 0..n { p[index] = index }
+    var sign = 1
+    var sum = 0
+    var best = 0
+    while true {
+        for pos, value in p { q[pos] = value }
+        var flips = 0
+        while q[0] != 0 {
+            var i = 0
+            var j = q[0]
+            while i < j {
+                q.swap(i, j)
+                i += 1
+                j -= 1
+            }
+            flips += 1
+        }
+        sum += sign * flips
+        sign = -sign
+        best = max(best, flips)
+        var r = 1
+        while r < n {
+            let first = p[0]
+            for k in 0..r { p[k] = p[k + 1] }
+            p[r] = first
+            count[r] += 1
+            if count[r] <= r { break }
+            count[r] = 0
+            r += 1
+        }
+        if r == n { break }
+    }
+    print("{sum} {best}")
+}

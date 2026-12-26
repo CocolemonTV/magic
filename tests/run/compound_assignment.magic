@@ -1,0 +1,12 @@
+fn main() {
+    var n = 12
+    n += 3
+    n *= 4
+    n -= 2
+    n /= 3
+    n %= 5
+    print(n)
+    var word = "to"
+    word += "day"
+    print(word)
+}

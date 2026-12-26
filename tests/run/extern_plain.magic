@@ -1,0 +1,7 @@
+extern fn hypot(x: Float, y: Float) -> Float
+
+fn main() {
+    wild {
+        print(hypot(3.0, 4.0))
+    }
+}

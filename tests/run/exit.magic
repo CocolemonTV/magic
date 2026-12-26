@@ -1,0 +1,4 @@
+fn main() {
+    print("done")
+    exit(0)
+}

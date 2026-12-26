@@ -1,0 +1,33 @@
+fn multiply(x: List[Float], mut y: List[Float], transpose: Bool) {
+    for i in 0..y.len() {
+        var sum = 0.0
+        for j, value in x {
+            let k = i + j
+            let index = if transpose { j } else { i }
+            let d = k * (k + 1) / 2 + index + 1
+            sum += value / Float(d)
+        }
+        y[i] = sum
+    }
+}
+
+fn main() {
+    let input = args()
+    let n = input[0].to_int() else trap("Expected a number")
+    var u = List.filled(n, 1.0)
+    var v = List.filled(n, 0.0)
+    var tmp = List.filled(n, 0.0)
+    for _ in 0..10 {
+        multiply(u, mut tmp, false)
+        multiply(tmp, mut v, true)
+        multiply(v, mut tmp, false)
+        multiply(tmp, mut u, true)
+    }
+    var uv = 0.0
+    var vv = 0.0
+    for i in 0..n {
+        uv += u[i] * v[i]
+        vv += v[i] * v[i]
+    }
+    print(Int(round(sqrt(uv / vv) * 1e9)))
+}

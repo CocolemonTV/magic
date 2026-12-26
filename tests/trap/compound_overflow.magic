@@ -1,0 +1,6 @@
+// trap: overflow
+fn main() {
+    var n: U16 = 65535
+    n += 1
+    print(n)
+}

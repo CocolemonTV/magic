@@ -1,0 +1,12 @@
+fn main() {
+    for s in ["yes", "no", "maybe"] {
+        let b = match s {
+            "yes" | "maybe" => true
+            _ => false
+        }
+        print(match b {
+            true => 1
+            false => 0
+        })
+    }
+}

@@ -1,0 +1,17 @@
+enum Message {
+    Text(value: Str)
+    Quit
+}
+
+fn unpack(take msg: Message) -> Str {
+    return match take msg {
+        .Text(s) => take s
+        .Quit => "end"
+    }
+}
+
+fn main() {
+    let msg = Message.Text("go".repeat(2))
+    print(unpack(take msg))
+    print(unpack(.Quit))
+}

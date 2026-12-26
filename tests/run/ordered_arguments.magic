@@ -1,0 +1,11 @@
+fn next(mut i: Int) -> Int {
+    i += 1
+    return i
+}
+
+fn main() {
+    var i = 0
+    let steps = [next(mut i), next(mut i), next(mut i)]
+    print(steps)
+    print("{next(mut i)} {next(mut i)}")
+}

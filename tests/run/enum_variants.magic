@@ -1,0 +1,22 @@
+enum Shape {
+    Circle(r: Int)
+    Rect(w: Int, h: Int)
+    Empty
+
+    fn size(self) -> Int {
+        return match self {
+            .Circle(r) => r * r * 3
+            .Rect(w, h) => w * h
+            .Empty => 0
+        }
+    }
+}
+
+fn main() {
+    let box = Shape.Rect(w: 3, h: 4)
+    let ball: Shape = .Circle(2)
+    let nothing = Shape.Empty
+    print("{box} {ball} {nothing}")
+    print(box.size() == ball.size())
+    print(box != ball)
+}

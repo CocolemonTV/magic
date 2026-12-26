@@ -1,0 +1,8 @@
+fn main() {
+    print(sin(0.0))
+    print(cos(0.0))
+    print(tan(0.0))
+    print(atan2(0.0, 1.0))
+    print(exp(0.0))
+    print(ln(1.0))
+}

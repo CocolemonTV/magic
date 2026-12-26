@@ -1,0 +1,16 @@
+enum Item {
+    Data(name: Str, id: Int, count: Int)
+    Empty
+}
+
+fn show(item: Item) {
+    match item {
+        .Data(name, _, n) => print("{n} {name}")
+        .Empty => return
+    }
+}
+
+fn main() {
+    show(.Data("pear", 2, 3))
+    show(.Empty)
+}

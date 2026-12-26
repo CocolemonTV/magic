@@ -1,0 +1,4 @@
+fn main() {
+    print_err("notice")
+    print("done")
+}

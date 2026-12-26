@@ -1,0 +1,15 @@
+struct Ticket {
+    id: Int
+    fn drop(mut self) { print("drop {self.id}") }
+}
+
+fn main() {
+    let a = Ticket(id: 1)
+    let b = Ticket(id: 2)
+    if a.id < b.id {
+        let c = Ticket(id: 3)
+        let d = Ticket(id: 4)
+        print(c.id + d.id)
+    }
+    print("outer")
+}

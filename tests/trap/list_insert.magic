@@ -1,0 +1,6 @@
+// trap: index 3
+fn main() {
+    var xs = [1]
+    xs.insert(3, 2)
+    print(xs)
+}

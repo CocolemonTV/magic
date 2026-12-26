@@ -1,0 +1,15 @@
+struct Note {
+    name: Str
+    fn drop(mut self) { print("free {self.name}") }
+}
+
+fn next() -> Note {
+    print("make")
+    return Note(name: "new")
+}
+
+fn main() {
+    var slot = Note(name: "old")
+    slot = next()
+    print(slot.name)
+}

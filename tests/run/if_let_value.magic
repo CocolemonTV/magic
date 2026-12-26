@@ -1,0 +1,8 @@
+fn fallback(word: Str?) -> Str {
+    return if let s = word { s.copy() } else { "empty" }
+}
+
+fn main() {
+    print(fallback("found"))
+    print(fallback(none))
+}

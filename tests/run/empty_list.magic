@@ -1,0 +1,10 @@
+fn main() {
+    var xs: List[Str] = []
+    print(xs)
+    print(xs.len())
+    print(xs.is_empty())
+    print(xs.first() else "no first")
+    print(xs.last() else "no last")
+    print(xs.pop() == none)
+    print(xs.join(",").is_empty())
+}

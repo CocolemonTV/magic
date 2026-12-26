@@ -1,0 +1,7 @@
+use shapes
+
+fn main() {
+    let square = shapes.Square(side: 4)
+    print(shapes.area(square))
+    print(shapes.scale)
+}

@@ -1,0 +1,5 @@
+// trap: shift
+fn main() {
+    let n = -1
+    print(12 >> n)
+}

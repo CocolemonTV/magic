@@ -1,0 +1,6 @@
+use odd
+
+pub fn is_even(n: Int) -> Bool {
+    if n == 0 { return true }
+    return odd.is_odd(n - 1)
+}

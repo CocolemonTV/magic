@@ -1,0 +1,9 @@
+fn main() {
+    print(double(base) + EXTRA)
+}
+
+/// Twice the argument.
+fn double(x: Int) -> Int = x * 2
+
+const EXTRA: Int = 4
+const base = 7

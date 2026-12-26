@@ -1,0 +1,5 @@
+fn main() ! IoError {
+    try write_file("sample.txt", "a\nb")
+    let text = try read_file("sample.txt")
+    print(text.lines())
+}

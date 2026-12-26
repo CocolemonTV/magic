@@ -1,0 +1,9 @@
+fn greet(names: List[Str]) {
+    print(names.first() else "nobody")
+    print(names.last() else "empty")
+}
+
+fn main() {
+    greet(["Amy", "Tom"])
+    greet([])
+}

@@ -1,0 +1,9 @@
+fn main() {
+    let xs = [9, 3, 9, 6]
+    print(xs.contains(3))
+    print(xs.contains(5))
+    print(xs.find(9) else -1)
+    print(xs.find(5) else -1)
+    print(xs.get(2) else -1)
+    print(xs.get(4) else -1)
+}

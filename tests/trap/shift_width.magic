@@ -1,0 +1,5 @@
+// trap: shift
+fn main() {
+    let n: U8 = 1
+    print(n << 8)
+}

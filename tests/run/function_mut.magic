@@ -1,0 +1,11 @@
+fn bump(mut x: Int) { x += 1 }
+
+fn change(action: fn(mut Int) -> (), mut n: Int) {
+    action(mut n)
+}
+
+fn main() {
+    var value = 7
+    change(bump, mut value)
+    print(value)
+}

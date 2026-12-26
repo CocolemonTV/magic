@@ -1,0 +1,8 @@
+fn main() {
+    var names = [" Ada ", " Eve "]
+    if let first = names.first() {
+        print(first.trim())
+    }
+    names.push("last")
+    print(names.get(2) else "missing")
+}

@@ -1,0 +1,10 @@
+fn main() {
+    var m = ["a": ["x"], "b": ["y"]]
+    let old = m.copy()
+    print(m == old)
+    m["a"].push("z")
+    print(m != old)
+    print(old["a"])
+    m.clear()
+    print(m.is_empty())
+}

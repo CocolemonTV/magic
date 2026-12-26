@@ -1,0 +1,11 @@
+struct Pair[A, B] {
+    a: A
+    b: B
+}
+
+fn main() {
+    let p = Pair[Int, Str](a: 1, b: "x")
+    let q = Pair(a: "a", b: [3, 4])
+    print("{p.a} {p.b}")
+    print("{q.a} {q.b}")
+}

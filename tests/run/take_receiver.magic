@@ -1,0 +1,13 @@
+struct Bag {
+    words: List[Str]
+
+    fn finish(take self) -> Str {
+        self.words.push("done")
+        return self.words.join(" ")
+    }
+}
+
+fn main() {
+    let bag = Bag(words: ["all"])
+    print((take bag).finish())
+}

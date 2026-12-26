@@ -1,0 +1,9 @@
+pub struct Square {
+    side: Int
+}
+
+pub const scale = 2
+
+fn squared(n: Int) -> Int = n * n
+
+pub fn area(s: Square) -> Int = squared(s.side)

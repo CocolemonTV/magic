@@ -1,0 +1,5 @@
+// trap: overflow
+fn main() {
+    let a: I8 = 120
+    print(a + 8)
+}

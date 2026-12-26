@@ -1,0 +1,7 @@
+fn main() {
+    let a: I8 = -12
+    let b: I16 = -32000
+    let c: I32 = 2_000_000_000
+    let d: Int = 4_000_000_000
+    print("{a} {b} {c} {d}")
+}

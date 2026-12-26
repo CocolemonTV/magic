@@ -1,0 +1,13 @@
+struct Guard {
+    id: Int
+    fn drop(mut self) { print("drop {self.id}") }
+}
+
+fn answer() -> Int {
+    let a = Guard(id: 42)
+    return a.id
+}
+
+fn main() {
+    print(answer())
+}

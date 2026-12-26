@@ -1,0 +1,8 @@
+fn main() {
+    let s = "abracadabra"
+    print(s.contains("cad"))
+    print(s.starts_with("abr"))
+    print(s.ends_with("bra"))
+    print(s.find("ra") else -1)
+    print(s.find("xyz") else -1)
+}

@@ -1,0 +1,7 @@
+fn main() {
+    print("{{quoted}} \"\\\" \x41")
+    let s = "\n\t\r\0"
+    for b in s {
+        print(b)
+    }
+}

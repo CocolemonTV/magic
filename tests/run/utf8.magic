@@ -1,0 +1,7 @@
+fn main() {
+    let lemon = "\u{1F34B}"
+    print(lemon)
+    print(lemon.len())
+    print(lemon[0])
+    print(lemon[3])
+}

@@ -1,0 +1,5 @@
+// trap: index 2
+fn main() {
+    let xs = [4, 5]
+    _ = xs[xs.len()]
+}

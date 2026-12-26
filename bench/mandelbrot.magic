@@ -1,0 +1,22 @@
+fn main() {
+    let input = args()
+    let n = input[0].to_int() else trap("Expected a number")
+    var checksum = 0
+    for y in 0..n {
+        let ci = 2.0 * Float(y) / Float(n) - 1.0
+        for x in 0..n {
+            let cr = 2.0 * Float(x) / Float(n) - 1.5
+            var a = 0.0
+            var b = 0.0
+            var k = 0
+            while k < 50 and a * a + b * b <= 4.0 {
+                let next = a * a - b * b + cr
+                b = 2.0 * a * b + ci
+                a = next
+                k += 1
+            }
+            checksum += k
+        }
+    }
+    print(checksum)
+}

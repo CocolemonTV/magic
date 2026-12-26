@@ -1,0 +1,6 @@
+// trap: overflow
+fn bigger(n: Int) -> Bool = n + 1 > n
+
+fn main() {
+    print(bigger(9_223_372_036_854_775_807))
+}

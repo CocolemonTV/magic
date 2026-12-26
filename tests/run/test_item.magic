@@ -1,0 +1,11 @@
+fn total(a: Int, b: Int) -> Int = a + b
+
+test "adds up" {
+    assert total(1, 2) == 3
+    print("test")
+}
+
+fn main() {
+    assert total(3, 4) == 7
+    print("main")
+}

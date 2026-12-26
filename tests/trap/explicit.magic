@@ -1,0 +1,5 @@
+// trap: trapped: bad weather
+fn main() {
+    let reason = "weather"
+    trap("bad {reason}")
+}

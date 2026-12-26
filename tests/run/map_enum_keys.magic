@@ -1,0 +1,12 @@
+enum Tag {
+    Name(value: Str)
+    Missing
+}
+
+fn main() {
+    var counts: Map[Tag, Int] = [:]
+    counts[Tag.Name("Ada")] = 7
+    counts[Tag.Missing] = 2
+    print(counts[Tag.Name("Ada")])
+    print(counts[Tag.Missing])
+}

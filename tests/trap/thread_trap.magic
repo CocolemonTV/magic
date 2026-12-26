@@ -1,0 +1,12 @@
+// trap: trapped: worker failed
+fn stop() {
+    trap("worker failed")
+}
+
+fn main() {
+    together {
+        stop()
+        let n = abs(-1)
+    }
+    print(n)
+}

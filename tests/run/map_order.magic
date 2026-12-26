@@ -1,0 +1,9 @@
+fn main() {
+    var m = ["b": 2, "a": 1, "c": 3]
+    m["a"] = 10
+    print(m)
+    print(m.remove("a") else 0)
+    m["a"] = 4
+    print(m.keys())
+    print(m.values())
+}

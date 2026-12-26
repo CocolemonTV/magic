@@ -1,0 +1,10 @@
+fn main() {
+    var counts = ["red": 1, "blue": 3]
+    counts["blue"] += 2
+    for key, mut value in counts {
+        value += key.len()
+    }
+    for name, count in counts {
+        print("{name} {count}")
+    }
+}

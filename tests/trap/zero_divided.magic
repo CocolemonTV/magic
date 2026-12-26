@@ -1,0 +1,5 @@
+// trap: zero
+fn main() {
+    let n = 0
+    print(0 / n)
+}

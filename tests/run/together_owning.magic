@@ -1,0 +1,14 @@
+fn finish(take s: Str) -> Str {
+    s.push("!")
+    return s
+}
+
+fn main() {
+    let a = "red".copy()
+    let b = "blue".copy()
+    together {
+        let first = finish(take a)
+        let second = finish(take b)
+    }
+    print("{first} {second}")
+}

@@ -1,0 +1,5 @@
+fn main() {
+    let start = clock()
+    let stop = clock()
+    print(stop >= start)
+}

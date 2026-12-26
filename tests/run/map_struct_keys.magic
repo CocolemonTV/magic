@@ -1,0 +1,15 @@
+struct Cell {
+    name: Str
+    row: Int
+    marked: Bool
+}
+
+fn main() {
+    var cells: Map[Cell, Int] = [:]
+    cells[Cell(name: "A", row: 1, marked: false)] = 12
+    cells[Cell(name: "A", row: 1, marked: true)] = 14
+    let key = Cell(name: "A", row: 1, marked: false)
+    print(cells[key])
+    print(cells.remove(key) else 0)
+    print(cells.len())
+}

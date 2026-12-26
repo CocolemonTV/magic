@@ -1,0 +1,11 @@
+fn main() {
+    var s = "a"
+    s.reserve(30)
+    s.push("bc")
+    s.push_byte('d')
+    let saved = s.copy()
+    s.clear()
+    print(s.is_empty())
+    s += "new"
+    print(saved + " " + s)
+}

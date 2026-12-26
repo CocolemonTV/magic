@@ -1,0 +1,10 @@
+fn duplicate[T](value: T) -> List[T] {
+    return [value.copy(), value.copy()]
+}
+
+fn main() {
+    var xs = duplicate(["blue"])
+    xs[0][0] += "!"
+    print(xs)
+    print(duplicate("ok"))
+}

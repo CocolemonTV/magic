@@ -1,0 +1,15 @@
+fn group(n: Int) -> Str {
+    return match n {
+        0 => "zero"
+        1..=9 => "digit"
+        10..20 => "teens"
+        20 | 30 | 40 => "round"
+        rest => "other {rest}"
+    }
+}
+
+fn main() {
+    for i in [0, 1, 9, 10, 19, 20, 30, 41] {
+        print(group(i))
+    }
+}

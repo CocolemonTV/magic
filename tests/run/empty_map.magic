@@ -1,0 +1,11 @@
+fn main() {
+    var m: Map[Str, Int] = [:]
+    print(m)
+    print(m.is_empty())
+    print(m.len())
+    print(m.has("x"))
+    print(m.get("x") else 9)
+    print(m.remove("x") == none)
+    print(m.keys())
+    print(m.values())
+}

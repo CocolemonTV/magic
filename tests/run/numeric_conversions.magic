@@ -1,0 +1,8 @@
+fn main() {
+    print(Int(2.9))
+    print(Int(-2.9))
+    print(Float(42))
+    print(U8(200))
+    print(I16(U32(512)))
+    print(F32(1.25))
+}

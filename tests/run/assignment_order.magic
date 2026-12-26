@@ -1,0 +1,15 @@
+fn index() -> Int {
+    print("place")
+    return 0
+}
+
+fn value() -> Int {
+    print("value")
+    return 8
+}
+
+fn main() {
+    var xs = [1]
+    xs[index()] = value()
+    print(xs)
+}

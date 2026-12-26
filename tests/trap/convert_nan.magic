@@ -1,0 +1,5 @@
+// trap: conversion
+fn main() {
+    let zero = 0.0
+    print(Int(zero / zero))
+}

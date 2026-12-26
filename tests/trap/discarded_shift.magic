@@ -1,0 +1,5 @@
+// trap: shift
+fn main() {
+    let shift = 64
+    _ = 0 << shift
+}

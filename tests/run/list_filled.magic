@@ -1,0 +1,6 @@
+fn main() {
+    var rows = List.filled(3, [1, 2])
+    rows[0].push(7)
+    rows[1][0] = 9
+    print(rows)
+}

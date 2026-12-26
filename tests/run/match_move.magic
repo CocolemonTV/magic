@@ -1,0 +1,18 @@
+enum Choice {
+    Left
+    Right
+}
+
+fn choose(which: Choice) -> Str {
+    let left = "one".repeat(2)
+    let right = "two".repeat(2)
+    return match which {
+        .Left => take left
+        .Right => take right
+    }
+}
+
+fn main() {
+    print(choose(.Left))
+    print(choose(.Right))
+}

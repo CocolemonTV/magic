@@ -1,0 +1,5 @@
+// trap: overflow
+fn main() {
+    let big = 4_000_000_000
+    print(big * big)
+}

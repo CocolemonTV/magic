@@ -1,0 +1,5 @@
+// trap: index 0
+fn main() {
+    var xs: List[Str] = []
+    print(xs.remove(0))
+}

@@ -1,0 +1,6 @@
+// trap: index 2
+fn main() {
+    var xs = [7, 8]
+    xs[2] = 9
+    print(xs)
+}

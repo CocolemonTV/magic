@@ -1,0 +1,7 @@
+fn main() {
+    let a: Int? = 5
+    var b = a
+    b = none
+    print(a else -1)
+    print(b)
+}

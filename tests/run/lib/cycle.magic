@@ -1,0 +1,6 @@
+use even
+
+fn main() {
+    print(even.is_even(6))
+    print(even.is_even(7))
+}

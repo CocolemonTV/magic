@@ -1,0 +1,14 @@
+struct Token {
+    id: Int
+    fn drop(mut self) { print("done {self.id}") }
+}
+
+fn keep(take t: Token) {
+    print(t.id)
+}
+
+fn main() {
+    let t = Token(id: 4)
+    keep(take t)
+    print("back")
+}

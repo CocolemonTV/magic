@@ -1,0 +1,8 @@
+extern fn atoi(s: Str) -> I32
+
+fn main() {
+    let s = "123456"
+    wild {
+        print(atoi(s[1..4]))
+    }
+}

@@ -1,0 +1,10 @@
+fn right() -> Bool {
+    print("right")
+    return true
+}
+
+fn main() {
+    print(false and right())
+    print(true or right())
+    print(false or right())
+}

@@ -1,0 +1,11 @@
+struct Box {
+    name: Str = "box"
+}
+
+fn main() {
+    var a = Box()
+    let b = Box()
+    a.name.push("es")
+    print(a)
+    print(b)
+}

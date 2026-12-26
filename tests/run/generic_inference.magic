@@ -1,0 +1,14 @@
+fn largest[T](items: List[T]) -> T {
+    var best = items[0].copy()
+    for item in items {
+        if item > best {
+            best = item.copy()
+        }
+    }
+    return best
+}
+
+fn main() {
+    print(largest([3, 9, 1]))
+    print(largest(["ant", "fox", "bee"]))
+}

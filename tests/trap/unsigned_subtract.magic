@@ -1,0 +1,5 @@
+// trap: overflow
+fn main() {
+    let a: U8 = 0
+    print(a - 1)
+}

@@ -1,0 +1,10 @@
+fn main() {
+    var m: Map[Str, Str] = [:]
+    let first = "a" + "b"
+    let second = "ab".copy()
+    m[take first] = "old"
+    m[take second] = "new"
+    print(m.len())
+    print(m.has("ab"))
+    print(m["ab"])
+}
