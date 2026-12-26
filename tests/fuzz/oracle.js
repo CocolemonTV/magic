@@ -3,11 +3,14 @@
 // try on the website, and throws on anything else instead of guessing.
 import { parse } from '../../boot/parse.js';
 
-const clone = v => v === null || typeof v !== 'object' ? v : v.list ? { list: v.list.map(clone) } : v.map ? { map: new Map([...v.map].map(([k, [a, b]]) => [k, [clone(a), clone(b)]])) } : { ...v, f: v.f.map(([n, x]) => [n, clone(x)]) };
-const text = (v, inside) => v === null ? 'none' : typeof v === 'string' ? inside ? `"${v.replace(/[\\"]/g, '\\$&').replace(/\n/g, '\\n').replace(/\t/g, '\\t').replace(/\r/g, '\\r')}"` : v : typeof v !== 'object' ? String(v) : v.list ? `[${v.list.map(x => text(x, true)).join(', ')}]`
+let copied = 0;   // a loop that grows a list for ever would run out of memory long before it ran out of steps
+const clone = v => v === null || typeof v !== 'object' ? v : ++copied > 2_000_000 || (copied += v.list?.length ?? 0) > 2_000_000 ? lost() : v.list ? { list: v.list.map(clone) } : v.map ? { map: new Map([...v.map].map(([k, [a, b]]) => [k, [clone(a), clone(b)]])) } : { ...v, f: v.f.map(([n, x]) => [n, clone(x)]) };
+const lost = () => { throw new Error('the oracle got lost'); };
+const text = (v, inside) => v === null ? 'none' : typeof v === 'string' ? v.length > 1_000_000 ? lost() : inside ? `"${v.replace(/[\\"]/g, '\\$&').replace(/\n/g, '\\n').replace(/\t/g, '\\t').replace(/\r/g, '\\r')}"` : v : typeof v !== 'object' ? String(v) : v.list ? `[${v.list.map(x => text(x, true)).join(', ')}]`
   : v.map ? v.map.size ? `[${[...v.map.values()].map(([k, x]) => `${text(k, true)}: ${text(x, true)}`).join(', ')}]` : '[:]' : v.f.length ? `${v.name}(${v.f.map(([n, x]) => `${n}: ${text(x, true)}`).join(', ')})` : v.name;
 const same = (a, b) => text(a, true) === text(b, true), trap = why => { throw { trap: why }; }, fit = n => n > 9223372036854775807n || n < -9223372036854775808n ? trap('overflow') : n;
 
+const weigh = t => (copied += t.length >> 4) > 2_000_000 ? lost() : t;
 const unknown = what => { throw new Error(`the oracle doesn't know ${what}`); };
 const PLAIN = new Set(['Int', 'Bool', 'Str', 'List', 'Map']);
 /** Throws on anything that would print something else than the real thing does. */
@@ -26,14 +29,15 @@ function sum(op, a, b) {
 
 /** → { out: [lines], end: 'ok' | 'trap' | 'failed', why }. careful: for programs make.js didn't write. */
 export function expected(src, careful) {
-  const file = parse(src, 'x.magic'), fns = new Map(), types = new Map(), variants = new Map(), out = []; let steps = 0;
+  const file = parse(src, 'x.magic'), fns = new Map(), types = new Map(), variants = new Map(), out = []; let steps = 0; copied = 0;
   for (const i of file.items) { if (i.k === 'Fn') fns.set(i.name, i); if (i.k === 'Struct') types.set(i.name, i); if (i.k === 'Enum') { types.set(i.name, i); for (const v of i.variants) variants.set(v.name, v); } }
   if (careful) known(file.items, new Set([...types.keys(), ...file.items.flatMap(i => [...i.generics ?? [], ...(i.fns ?? []).flatMap(f => f.generics ?? [])]).map(g => g.name ?? g)]));
   const consts = new Map(); for (const i of file.items) if (i.k === 'Const') consts.set(i.name, { get: () => value(i.value, []) });
 
   function call(f, args, self) {
     const env = [new Map()]; if (++steps > 200_000) throw new Error('the oracle got lost'); if (f.self) env[0].set('self', self); f.params.forEach((p, i) => env[0].set(p.name, args[i]));
-    if (f.short) return value(f.short, env); try { block(f.body, env); } catch (e) { if ('ret' in e) return e.ret; throw e; } return null;
+    // An error on its way out of a function is `up`. It's only a `fail`, which else and _ can catch, once it has left.
+    try { if (f.short) return value(f.short, env); block(f.body, env); } catch (e) { if ('ret' in e) return e.ret; if ('up' in e) throw { fail: e.up }; throw e; } return null;
   }
   const cell = v => ({ v, get() { if (this.gone) throw new Error('read something that was given away'); return this.v; }, set(x) { this.v = x; this.gone = false; } });
   const find = (name, env) => { for (let i = env.length; i--;) if (env[i].has(name)) return env[i].get(name); if (consts.has(name)) return consts.get(name); throw new Error(`no ${name}`); };
@@ -50,10 +54,10 @@ export function expected(src, careful) {
   function raw(n, env) {
     switch (n.k) {
       case 'Int': return n.value; case 'Bool': return n.value; case 'None': return null; case 'Unit': return null;
-      case 'Text': return n.parts.map(p => typeof p === 'string' ? p : text(value(p, env))).join('');
+      case 'Text': { const t = n.parts.map(p => typeof p === 'string' ? p : text(value(p, env))).join(''); return weigh(t); }
       case 'Slice': { const v = raw(n.of, env), all = v.list ?? v, from = n.from ? Number(value(n.from, env)) : 0, to = n.to ? Number(value(n.to, env)) + (n.closed ? 1 : 0) : all.length; if (from < 0 || to < from || to > all.length) trap('slice'); return v.list ? { list: all.slice(from, to) } : v.slice(from, to); }
       case 'Take': { const r = place(n.of, env), v = r.get(); let root = n.of; while (root.k === 'Dot') root = root.of; find(root.name, env).gone = true; return v; }
-      case 'Try': return raw(n.of, env); case 'List': return { list: n.items.map(x => value(x, env)) };
+      case 'Try': try { return raw(n.of, env); } catch (e) { if ('fail' in e) throw { up: e.fail }; throw e; } case 'List': return { list: n.items.map(x => value(x, env)) };
       case 'MapLit': { const m = new Map(); for (const { key, value: v } of n.items) { const k = value(key, env); m.set(text(k, true), [k, value(v, env)]); } return { map: m }; }
       case 'Un': return n.op === 'not' ? !value(n.of, env) : fit(-value(n.of, env));
       case 'Bin': return bin(n, env); case 'Call': return invoke(n, env); case 'Variant': return { name: n.name, f: [] };
@@ -68,9 +72,10 @@ export function expected(src, careful) {
   }
   function invoke(n, env) {
     const f = n.of, arg = i => value(n.args[i].value, env);
-    const pass = ps => n.args.map((a, i) => ps[i].mode === 'mut' ? place(a.value.of, env) : cell(value(a.value, env)));
+    const here = p => { p.get(); return p; };   // a bad index stops the program before the call, not in it
+    const pass = ps => n.args.map((a, i) => ps[i].mode === 'mut' ? here(place(a.value.of, env)) : cell(value(a.value, env)));
     if (f.k === 'Name') {
-      if (f.name === 'print') { out.push(text(arg(0))); return null; } if (f.name === 'trap') trap(arg(0));
+      if (f.name === 'print') { out.push(weigh(text(arg(0)))); return null; } if (f.name === 'trap') trap(arg(0));
       if (!fns.has(f.name)) { if (f.name === 'min' || f.name === 'max') { const [a, b] = [arg(0), arg(1)]; return (f.name === 'min' ? b < a : b > a) ? b : a; } if (f.name === 'abs') { const v = arg(0); return v < 0 ? fit(-v) : v; } unknown(f.name); } const fn = fns.get(f.name); return call(fn, pass(fn.params));
     }
     if (f.k === 'Index') { const fn = fns.get(f.of.name); return call(fn, pass(fn.params)); }
@@ -116,7 +121,7 @@ export function expected(src, careful) {
       case 'Assert': if (!value(s.cond, env)) trap(`assertion failed: ${s.text}`); return; case 'If': branch(s, env); return;
       case 'Do': if (s.value.k === 'Match') match(s.value, env); else if (s.value.k === 'IfVal') branch(s.value, env); else value(s.value, env); return;
       case 'Set': { const v = value(s.value, env), p = place(s.place, env); p.set(s.op === '=' ? v : sum(s.op[0], p.get(), v)); return; }
-      case 'Return': throw { ret: s.value ? value(s.value, env) : null }; case 'Fail': throw { fail: value(s.value, env) }; case 'Break': throw { brk: true }; case 'Continue': throw { cont: true };
+      case 'Return': throw { ret: s.value ? value(s.value, env) : null }; case 'Fail': throw { up: value(s.value, env) }; case 'Break': throw { brk: true }; case 'Continue': throw { cont: true };
       case 'While': loop((function* () { for (;;) { const v = value(s.cond, env); if (s.let ? v === null : !v) return; yield s.let ? [[s.let, cell(v)]] : []; } })(), s.body, env); return;
       case 'For': loop(turns(s, env), s.body, env); return; case 'Together': for (const p of s.parts) { const v = value(p.call, env); if (p.name) top.set(p.name, cell(v)); } return;
     } throw new Error(`the oracle doesn't know ${s.k}`);

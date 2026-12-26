@@ -1,0 +1,36 @@
+// A `try` that fails leaves the whole function, even inside the arguments of a call that has its own `else` or `_`.
+// And a bad index in a `mut` argument stops the program before the call.
+enum Oops {
+    Low(n: Int)
+}
+
+fn high(n: Int) -> Int ! Oops {
+    if n < 5 {
+        fail Oops.Low(n)
+    }
+    return n
+}
+
+fn drops(n: Int) -> Int ! Oops {
+    _ = high(try high(n))
+    return 1
+}
+
+fn catches(n: Int) -> Int ! Oops {
+    return high(try high(n)) else 100
+}
+
+fn short(n: Int) -> Int ! Oops = try high(n)
+
+fn main() {
+    print(drops(3) else (e) {
+        print(e)
+        0
+    })
+    print(catches(4) else (e) {
+        print(e)
+        0
+    })
+    print(short(2) else 0)
+    print(catches(9) else 0)
+}

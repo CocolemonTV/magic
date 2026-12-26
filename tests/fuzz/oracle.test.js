@@ -1,0 +1,7 @@
+import test from 'node:test'; import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs'; import { expected } from './oracle.js';
+const run = name => readFileSync(new URL(`../run/${name}`, import.meta.url), 'utf8');
+test('a try in an argument leaves the function', () => assert.equal(expected(run('try_in_an_argument.magic')).out.join('\n'), run('try_in_an_argument.out').trimEnd()));
+test('a bad index in a mut argument stops before the call', () => assert.deepEqual(expected('fn f(mut n: Int) {\n    print("in")\n    n = 1\n}\nfn main() {\n    var xs = [1]\n    f(mut xs[3])\n}\n'), { out: [], end: 'trap', why: 'index' }));
+test('a list that grows for ever gives up instead of eating the memory', () => assert.throws(() => expected('fn main() {\n    var xs = ["a"]\n    while let x = xs.pop() {\n        let ys = xs.copy()\n        xs.push(x.copy())\n        xs.push("{ys.len()}")\n    }\n}\n'), /got lost/));
+test('a text that keeps quoting itself gives up too', () => assert.throws(() => expected('struct Box {\n    s: Str\n}\nfn main() {\n    var s = "a"\n    while true {\n        s = "{Box(s: s.copy())}{Box(s: s.copy())}"\n    }\n}\n'), /got lost/));
+test('so does one that prints more and more', () => assert.throws(() => expected('fn main() {\n    var xs = ["a"]\n    while true {\n        xs.push("another one of these")\n        print(xs)\n    }\n}\n'), /got lost/));

@@ -26,7 +26,7 @@ jobs:
       - run: node tests/run.js --with bin/magic
       - name: Again, with memory checks on
         run: node tests/run.js --with bin/magic --asan
-      - run: node --test boot/*.test.js site/*.test.js editors/*.test.js
+      - run: node --test boot/*.test.js site/*.test.js editors/*.test.js tests/fuzz/*.test.js
       - run: node --test tests/self/*.js
       - name: Hunt for holes for two minutes
         run: node tests/fuzz/run.js --seconds 120 --jobs 3 --from $((GITHUB_RUN_NUMBER * 100000))
