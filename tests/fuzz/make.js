@@ -111,7 +111,7 @@ export function make(seed, naughty = 0) {
   let s = Math.imul(seed + 1 + naughty * 7919, 0x9e3779b1) >>> 0;
   const rnd = () => { s = s + 0x6d2b79f5 >>> 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
   const r = n => Math.floor(rnd() * n), one = a => a[r(a.length)], chance = p => rnd() < p;
-  const fns = [...HELPERS]; let slips = naughty ? 1 + r(2) : 0, out = [], vars, used, loop, lost, budget, serial = 0, ids = 0, now, quiet = false, tab;
+  const fns = [...HELPERS]; let slips = naughty ? 1 + r(2) : 0, aim = null, out = [], vars, used, loop, lost, budget, serial = 0, ids = 0, now, quiet = false, tab;
   const name = p => p + ++serial, line = x => out.push('    '.repeat(tab) + x);
 
   // ---- places: names for something that already lives somewhere
@@ -128,6 +128,7 @@ export function make(seed, naughty = 0) {
     } return found;
   }
   function place(t, want) {
+    const hit = aim && one([...places(t, want), ...places(t, want, true)].filter(p => p.v.name === aim)); if (hit) { slips--; aim = null; return hit.path; }
     const slip = slips && !plain(t) && chance(0.12) && one(places(t, want, true)); if (slip) slips--; const p = slip || one(places(t, want)); if (!p) return null; 
     if (want === 'take') { p.v.gone = true; used.set(p.v.name, 'mut'); } else used.set(p.v.name, want === 'mut' ? 'mut' : used.get(p.v.name) ?? 'look'); return p.path;
   }
@@ -172,6 +173,7 @@ export function make(seed, naughty = 0) {
   function call(ret, d, loud) {
     const f = one(fns.filter(f => f.ret === ret && !(quiet && (f.loud || JSON.stringify(f.params).includes('Guard'))) && (!f.fails || now.fails || loud))); if (!f || d > 3) return null;
     const muts = new Map(); f.params.forEach(([mode, t], i) => { if (mode === 'mut') muts.set(i, place(t, 'mut')); }); if ([...muts.values()].includes(null)) return null;
+    if (slips && muts.size && chance(0.4)) aim = [...muts.values()][0].split(/[.[]/)[0];
     const text = `${f.name}(${f.params.map(([mode, t], i) => mode === 'mut' ? `mut ${muts.get(i)}` : mode === 'take' ? fresh(t, d + 1) : view(t, d + 1)).join(', ')})`; return f.fails && !loud ? `(try ${text})` : text;
   }
 
@@ -191,10 +193,14 @@ export function make(seed, naughty = 0) {
   function freeze(path, f) { const root = path && vars.find(v => v.name === path.split(/[.[]/)[0]); if (root) root.frozen++; f(); if (root) root.frozen--; }
   function repeat(f) { loop++; const before = lost; lost = []; f(); loop--; for (const v of lost) v.gone = true; lost = before; }
 
+  /** After breaking a rule, look at everything still in sight: that is where the damage shows. */
   function statement() {
+    const had = slips, seen = vars.filter(v => !plain(v.t)); step(); aim = null; if (slips < had) for (const v of seen) if (!v.gone && (v.kind === 'look' || chance(0.7)) && vars.includes(v)) line(`print(${v.name})`);
+  }
+  function step() {
     budget--; used = new Map(); const n = r(30), deep = tab > 4, body = () => 1 + r(3);
     if (n < 6) { const t = one(TYPES), e = fresh(t), kind = chance(0.7) ? 'var' : 'let', v = add(t, kind); line(`${kind} ${v.name}${typed(t, e)} = ${e}`); return; }
-    if (n < 8) { const v = one(vars.filter(v => v.kind === 'var' && (!v.frozen || slips && chance(0.3)) && v.t !== 'Bool')); if (!v) return; const was = v.gone, e = (v.gone = true, fresh(v.t)); v.gone = was; line(`${v.name} = ${e}`); v.gone = false; return; }
+    if (n < 8) { const v = one(vars.filter(v => v.kind === 'var' && (!v.frozen || slips && chance(0.3)) && v.t !== 'Bool')); if (!v) return; if (v.frozen) slips--; const was = v.gone, e = (v.gone = true, fresh(v.t)); v.gone = was; line(`${v.name} = ${e}`); v.gone = false; return; }
     if (n === 8) { const old = one(vars.filter(v => v.kind === 'var' && !v.frozen && !v.gone && !v.param && !plain(v.t))); if (!old) return; const v = add(old.t, 'var'); line(`var ${v.name} = take ${old.name}`); used.set(old.name, 'mut'); const e = fresh(old.t); line(`${old.name} = ${e}`); return; }
     if (n === 9) { const p = place('Str', 'mut'); if (p) line(`${p} += ${view('Str')}`); return; }
     if (n === 10) { const p = place('Int', 'mut'); if (p) line(`${p} = ${int()}`); return; }
@@ -211,7 +217,7 @@ export function make(seed, naughty = 0) {
     if (n === 24) { const t = one(['Int', 'Str', 'List[Str]', 'Pair']), p = place(`Map[Str, ${t}]`); if (!p) return; const k = name('v'), x = name('v'); line(`for ${k}, ${x} in ${p} {`); freeze(p, () => repeat(() => branches(() => block(body(), () => { add('Str', 'look', k); add(t, 'look', x); }), () => false))); line('}'); return; }
     if (n === 25) { const x = name('v'); line(`for ${x} in 0${one(['..', '..='])}${1 + r(3)} {`); repeat(() => branches(() => block(body(), () => add('Int', 'look', x), chance(0.1)), () => false)); line('}'); return; }
     if (n < 28) return tree();
-    if (n === 28) { quiet = true; const a = call(one(['Int', 'Str', 'List[Str]', 'Tree']), 2), b = call(one(['Int', 'Str', 'List[Pair]', 'Tree']), 2); quiet = false; if (!a || !b || (a + b).includes('try')) return; const ta = fns.find(f => a.startsWith(f.name + '(')), [x, y] = [name('v'), name('v')]; line('together {'); line(`    let ${x} = ${a}`); line(`    let ${y} = ${b}`); line('}'); line(`print(${x})`); line(`print(${y})`); return ta; }
+    if (n === 28 || slips && chance(0.04)) { quiet = true; const a = call(one(['Int', 'Str', 'List[Str]', 'Tree']), 2), b = (slips && used.size && chance(0.6) && (aim = one([...used.keys()])), call(one(['Int', 'Str', 'List[Pair]', 'Tree']), 2)); quiet = false; aim = null; if (!a || !b || (a + b).includes('try')) return; const ta = fns.find(f => a.startsWith(f.name + '(')), [x, y] = [name('v'), name('v')]; line('together {'); line(`    let ${x} = ${a}`); line(`    let ${y} = ${b}`); line('}'); line(`print(${x})`); line(`print(${y})`); return ta; }
     const f = one(fns.filter(f => f.fails)); if (!f) return; const c = call(f.ret, 0, true); if (!c) return; const g = fns.find(x => c.startsWith(x.name + '(')); if (!g.fails) { line(`_ = ${c}`); return; }
     if (chance(0.5)) { const v = add(g.ret, 'var'); vars.pop(); line(`var ${v.name}${opt(g.ret) ? `: ${g.ret}` : ''} = ${c} else ${bare(g.ret, 2)}`); vars.push(v); } else { const e = name('v'), v = name('v'); line(`let ${v} = ${c} else (${e}) {`); line(`    print(${e})`); line(`    ${bare(g.ret, 2)}`); line('}'); add(g.ret, 'let', v).from = out.length; }
   }

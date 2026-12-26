@@ -205,6 +205,7 @@ export function parse(text, file, layout = null) {
   const newline = () => i > 0 && cur().line > prev().line;
   function ended() {
     if (!newline() || is('.')) return false;
+    if (prev().s === ')' && (is('->') || is('!'))) return false;
     if (is('else')) return true;
     const group = groups.at(-1);
     return group !== '(' && group !== '[' && group !== '#open' &&
@@ -258,6 +259,7 @@ export function parse(text, file, layout = null) {
   }
   function name(kind = 'name', upper = false) {
     const s = cur().s;
+    if (kind === 'parameter' && s === '_') return advance().s;
     if (upper ? !capital(s) : !lower(s) || keywords.has(s)) {
       if (upper && /^(i(8|16|32|64)|u(8|16|32|64)|f(32|64)|int|float|str|bool|string)$/.test(s)) {
         const type = ({ i64: 'Int', f64: 'Float', string: 'Str' })[s] ?? s[0].toUpperCase() + s.slice(1);
@@ -408,7 +410,7 @@ export function parse(text, file, layout = null) {
       start();
       const stmt = statement();
       body.push(stmt);
-      if (is('}') || is('#end') || newline() || prev().s === '}') continue;
+      if (is('}') || is('#end') || newline()) continue;
       error('Two statements share this line.', 'Start the next statement on a new line.');
     }
     close('}', open);
@@ -666,7 +668,7 @@ export function parse(text, file, layout = null) {
   }
   function argument() {
     let id = null;
-    if (next(':')) {
+    if (!is('[') && next(':')) {
       id = name('argument');
       advance();
     }

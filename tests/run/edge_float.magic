@@ -1,0 +1,8 @@
+fn main() {
+    print("1e-999".to_float())
+    print("1e999".to_float())
+    print("inf".to_float())
+    print("nan".to_float())
+    assert ("5e-324".to_float() else 0.0) > 0.0
+    assert "99999999999999999999".to_int() == none
+}

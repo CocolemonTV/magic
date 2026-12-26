@@ -41,6 +41,46 @@ static int m_argc;
 static char **m_argv;
 static uint64_t m_seed;
 
+// The compiler uses these through extern. No C strings escape to Magic.
+static int32_t m_program_byte(int64_t i) {
+    if (!m_argc || i < 0 || (uint64_t)i >= strlen(m_argv[0])) return -1;
+    return (unsigned char)m_argv[0][i];
+}
+
+static bool m_new_folder(const char *path) { return !mkdir(path, 0700); }
+
+static bool m_same_file(const char *a, const char *b) {
+    struct stat x, y;
+    return !stat(a, &x) && !stat(b, &y) && x.st_dev == y.st_dev && x.st_ino == y.st_ino;
+}
+
+static double m_modified(const char *path) {
+    struct stat info;
+    if (stat(path, &info) || !S_ISREG(info.st_mode)) return -1;
+#ifdef __APPLE__
+    struct timespec t = info.st_mtimespec;
+#else
+    struct timespec t = info.st_mtim;
+#endif
+    return (double)t.tv_sec + 1e-9*t.tv_nsec;
+}
+
+static bool m_darwin(void) {
+#ifdef __APPLE__
+    return true;
+#else
+    return false;
+#endif
+}
+
+static bool m_arm64(void) {
+#ifdef __aarch64__
+    return true;
+#else
+    return false;
+#endif
+}
+
 static void m_out(FILE *out, MStr s, bool newline) {
     flockfile(out);
     if (s.len) fwrite(s.ptr, 1, (size_t)s.len, out);
@@ -372,9 +412,9 @@ static bool m_number(MStr s, int64_t *i, double *f, MAt at) {
     errno = 0;
     if (i) *i = strtoll(p, &end, 10);
     else *f = strtod(p, &end);
-    // Some libraries report ERANGE for a representable subnormal.
+    // Underflow may set ERANGE even when the result rounds to zero.
     bool ok = end != p && end == p+s.len &&
-              (!errno || (errno == ERANGE && f && isfinite(*f) && *f != 0));
+              (i ? !errno : isfinite(*f) && (!errno || errno == ERANGE));
     m_free(p);
     return ok;
 }

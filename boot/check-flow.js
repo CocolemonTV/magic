@@ -77,9 +77,14 @@ export function access(c, x, at) {
 export function read(c, at, l, replacing = false) {
   const m = c.p.locals.get(l);
   if (!replacing) m.used = true;
-  if (!replacing && c.gone.has(l))
-    throw oops(at, `${quote(l.name)} was moved on line ${c.gone.get(l).line}, so it's gone here.`,
+  const moved = c.gone.get(l);
+  if (!replacing && moved) {
+    if (moved.k === 'Take' && moved.of.k === 'Dot')
+      throw oops(at, `Taking a part of ${quote(l.name)} on line ${moved.line} ended the whole variable.`,
+        `Use \`.copy()\` on the field if you still need ${quote(l.name)}.`);
+    throw oops(at, `${quote(l.name)} was moved on line ${moved.line}, so it's gone here.`,
       m.mut ? 'Give it a new value before using it again.' : 'Use it before the move, or make a copy there.');
+  }
   return expr(at, 'local', l.t, { local: l });
 }
 
@@ -133,8 +138,7 @@ export function hold(c, x, mode = 'read', group = null, at = x) {
 function writable(c, at, l, group, steps = []) {
   touch(c, l, steps, at, true);
   for (const s of c.locks) {
-    if ((s.mode === 'freeze' || s.mode === 'exclusive') && !overlap(s.steps, steps)) continue;
-    if (s.root === l && (!group || s.group !== group))
+    if (s.root === l && (!group || s.group !== group) && overlap(s.steps, steps))
       throw oops(at, `${quote(l.name)} can't change or move while a view of it is in use.`,
         'Finish using the view first, or make a copy before this expression.');
   }

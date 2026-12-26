@@ -136,6 +136,17 @@ test('one statement per line, and text escapes stop at 7F', () => {
   assert.throws(() => body('print("\\xFF")'), /stops at/); body("let x = '\\xFF'");
 });
 
+test('discard parameters, split signatures and empty map arguments round trip', () => {
+  roundTrip(`extern fn cos(_: Float)
+    -> Float
+fn size(m: Map[Str, Int], _: Int, _: Str)
+    -> Int = m.len()
+fn main()
+    ! IoError { print(size([:], 1, "")) }`);
+  assert.throws(() => body('if true {} return'), /share this line/);
+  assert.throws(() => body('let x = if true { 1 } else { 2 } print(x)'), /share this line/);
+});
+
 test('match arms beginning with dots, patterns and early exits', () => {
   const x = expression(`match take x {
     .Text(s, _) => s
@@ -275,6 +286,11 @@ test('the six Magic examples in the spec round trip', () => {
   for (let s of samples) {
     if (s.startsWith('extern ')) s = s.replace('wild {', 'fn demo() { wild {') + '\n}';
     else if (!s.startsWith('struct ')) s = 'fn demo() {\n' + s + '\n}';
+    // Section 4 shows alternative loops side by side on the page.
+    if (/} +for /.test(s)) {
+      assert.throws(() => parse(s, file), /share this line/);
+      s = s.replace(/} +for /g, '}\nfor ');
+    }
     roundTrip(s);
   }
 });

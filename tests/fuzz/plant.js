@@ -15,7 +15,7 @@ const plants = {
 async function plant(name) {
   const [file, change] = plants[name], dir = join(base, name.replace(/\W+/g, '-')); rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true }); for (const d of ['boot', 'rt', 'std', 'tests/fuzz', 'package.json']) cpSync(join(root, d), join(dir, d), { recursive: true });
   writeFileSync(join(dir, file), change(readFileSync(join(dir, file), 'utf8'))); const t = Date.now();
-  const out = await new Promise(done => { let s = ''; const p = spawn(process.execPath, [join(dir, 'tests/fuzz/run.js'), '--seconds', '90', '--jobs', '1', '--raw'], { stdio: ['ignore', 'pipe', 'pipe'] }); p.stdout.on('data', d => { s += d; }); p.stderr.on('data', d => { s += d; }); p.on('close', () => done(s)); });
+  const out = await new Promise(done => { let s = ''; const p = spawn(process.execPath, [join(dir, 'tests/fuzz/run.js'), '--seconds', '40', '--jobs', '1', '--raw', '--real', join(root, 'boot/check.js')], { stdio: ['ignore', 'pipe', 'pipe'] }); p.stdout.on('data', d => { s += d; }); p.stderr.on('data', d => { s += d; }); p.on('close', () => done(s)); });
   const seen = out.split('\n').filter(l => /^ +\d+ /.test(l)).map(l => l.trim()); console.log(`${seen.length ? 'caught ' : 'MISSED '} ${name}  (${Math.round((Date.now() - t) / 1000)}s)\n    ${seen.slice(0, 4).join('\n    ') || out.trim().split('\n').at(-1).slice(0, 200)}`); return seen.length;
 }
 const names = Object.keys(plants).filter(n => !only || n.includes(only)); let missed = 0; await Promise.all([0, 1, 2, 3].map(async () => { while (names.length) if (!await plant(names.shift())) missed++; })); process.exitCode = missed ? 1 : 0;

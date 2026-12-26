@@ -1,0 +1,8 @@
+// bad: 7 taking part whole variable
+struct Person { name: Str }
+
+fn main() {
+    let p = Person(name: "Ada")
+    print(take p.name)
+    print(p)
+}

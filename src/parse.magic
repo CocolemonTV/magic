@@ -285,6 +285,9 @@ struct Parser {
         if not self.newline() or self.is(.Dot) {
             return false
         }
+        if self.previous().tag == Tag.EndParen and (self.is(.Arrow) or self.is(.Bang)) {
+            return false
+        }
         if self.is(.Else) {
             return true
         }
@@ -448,6 +451,9 @@ struct Parser {
     }
 
     fn name(mut self, kind: Str) -> Str ! errors.Error {
+        if kind == "parameter" and (try self.eat(.Discard)) {
+            return "_"
+        }
         if not self.is(.Name) {
             fail self.error(
                 "This {kind} needs a small letter at the start.",
@@ -542,37 +548,6 @@ fn digits(s: Str, start: Int, base: Int) -> Int {
     return i
 }
 
-// Some C libraries report underflow as a failed conversion too.
-fn underflow(s: Str) -> Bool {
-    var point = 0
-    var first = -1
-    var count = 0
-    var fraction = false
-    var exponent = 0
-    for i, b in s {
-        if b == 'e' or b == 'E' {
-            exponent = s[i + 1..].to_int() else if s[i + 1] == '-' {
-                -s.len()
-            } else {
-                s.len()
-            }
-            break
-        }
-        if b == '.' {
-            fraction = true
-        } else {
-            if not fraction {
-                point += 1
-            }
-            if b != '0' and first < 0 {
-                first = count
-            }
-            count += 1
-        }
-    }
-    return first < 0 or exponent < first - point
-}
-
 fn number(s: Str, mut a: Parser) ! errors.Error {
     let start = a.i
     var base = 10
@@ -617,17 +592,12 @@ fn number(s: Str, mut a: Parser) ! errors.Error {
     }
     if decimal {
         let clean = s[start..a.i].replace("_", "")
-        let value = clean.to_float() else {
-            if not underflow(clean) {
-                fail errors.oops(
-                    a.tree.file,
-                    a.pos(start, a.i - start),
-                    "This number is too large for Float.",
-                    "Use a smaller exponent."
-                )
-            }
-            0.0
-        }
+        let value = clean.to_float() else fail errors.oops(
+            a.tree.file,
+            a.pos(start, a.i - start),
+            "This number is too large for Float.",
+            "Use a smaller exponent."
+        )
         a.values.push(.Decimal(value))
         a.emit(.Decimal, start)
     } else {
@@ -1351,7 +1321,7 @@ fn block(mut p: Parser) -> List[ast.Stmt] ! errors.Error {
         p.start()
         let at = p.current().at
         body.push(ast.Stmt(at: at, kind: try statement(mut p)))
-        if p.is(.EndBrace) or p.is(.End) or p.newline() or p.previous().tag == Tag.EndBrace {
+        if p.is(.EndBrace) or p.is(.End) or p.newline() {
             continue
         }
         fail p.error("Two statements share this line.", "Start the next statement on a new line.")
@@ -1954,7 +1924,7 @@ fn call(mut p: Parser, of: ast.Expr) -> ast.ExprKind ! errors.Error {
     var args: List[ast.Arg] = []
     while try p.more(open) {
         var name: Str? = none
-        if p.next(.Colon) {
+        if not p.is(.Bracket) and p.next(.Colon) {
             name = try p.name("argument")
             _ = try p.advance()
         }

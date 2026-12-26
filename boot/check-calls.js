@@ -58,7 +58,9 @@ function argumentsFor(c, a, receiver, self, check) {
   function add(at, mode, value) {
     if (mode === 'take') value = own(c, at, value);
     if (mode === 'mut') change(c, at, value, group);
-    hold(c, value, mode, group, at);
+    // Numbers and booleans have already been copied before the next argument runs.
+    if (mode === 'mut' || (value.t.k !== 'num' && value.t !== BOOL))
+      hold(c, value, mode, group, at);
     args.push({ mode, value });
   }
   if (receiver) add(a.of, self, receiver);

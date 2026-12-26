@@ -7,10 +7,22 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const scratch = join(root, '.cache/cli');
 const args = process.argv.slice(2);
+const withIndex = args.indexOf('--with');
+let command = process.execPath, prefix = [join(root, 'boot/magic.js')];
+if (withIndex >= 0) {
+  const [, binary] = args.splice(withIndex, 2);
+  if (!binary || binary.startsWith('-')) {
+    console.error('Give --with the path to a Magic binary.');
+    process.exit(2);
+  }
+  command = resolve(binary);
+  prefix = [];
+}
 const flags = args.includes('--asan') ? ['--asan', '--leaks'] : args.includes('--leaks') ? ['--leaks'] : [];
 const filter = args.find(arg => !flags.includes(arg)) ?? '';
 const cache = resolve(process.env.MAGIC_CACHE || join(scratch, 'cache'));
 const env = { ...process.env, MAGIC_CACHE: cache, TMPDIR: scratch };
+env.MAGIC_HOME ??= root;
 env.NODE_COMPILE_CACHE ??= join(scratch, 'node');
 mkdirSync(scratch, { recursive: true });
 
@@ -33,7 +45,7 @@ function collect(kind, dir = join(root, 'tests', kind)) {
 function launch({ kind, file, base }, cwd) {
   const cmd = kind === 'bad' ? 'check' : 'run';
   return new Promise((done, reject) => {
-    const child = spawn(process.execPath, [join(root, 'boot/magic.js'), cmd, ...flags, file], {
+    const child = spawn(command, [...prefix, cmd, ...flags, file], {
       cwd, detached: true, env
     });
     let out = '', err = '', problem;

@@ -51,6 +51,8 @@ function shrink(src, kind, name, strict, flags) {
   return lines.filter((l, i) => l || lines[i - 1]).join('\n');
 }
 
+// --real: another check.js. Only programs that one refuses are worth running (see plant.js).
+const real = flag('--real') && (await import(flag('--real'))).check, refused = src => { try { real('p.magic', (n, from) => from ? null : { file: n, text: src }); return false; } catch { return true; } };
 function worker(id, step, until) {
   const seen = {}, count = { made: 0, naughty: 0, ran: 0, traps: 0 }; let seed = +flag('--from', 0) + id;
   const found = (src, bad, strict, flags) => { const key = bad.kind; seen[key] = (seen[key] ?? 0) + 1; if (seen[key] > 2) return; const small = shrink(src, bad.kind, `s${id}`, strict, flags), file = join(finds, `${key.replace(/\W+/g, '-').slice(0, 50)}-${seed}.magic`); if (!existsSync(file)) writeFileSync(file, `// ${key}\n${(judge(small, `s${id}`, strict, flags) ?? bad).more.trim().split('\n').map(l => `// ${l}`).join('\n')}\n${small}`); console.log(JSON.stringify({ find: key, file })); };
@@ -59,7 +61,7 @@ function worker(id, step, until) {
     while (batch.length < 24 && Date.now() < until) {
       const src = make(seed); count.made++; const c = checked(src); if (c) found(src, c.crash ? { kind: 'check.js crashed', more: c.crash } : { kind: `refused: ${c.refused.replace(/`[^`]*`/g, '·')}`, more: c.refused }, true, flags);
       const add = (s, own) => { const want = wanted(s); if (want.odd) return; if (want.hole) return own && c ? 0 : found(s, { kind: want.hole.startsWith('the oracle') ? want.hole : 'used after it was given away', more: want.hole }, false, flags); if (want.out.length < 4000) batch.push({ src: s, want }); };
-      if (!c) add(src, true); let kept = 0; for (let k = 0; k < 150 && kept < 8; k++) { const m = k % 5 ? make(seed, k + 1) : mutate(src, seed * 100 + k); if (m === src) continue; count.naughty++; const c = checked(m); if (c?.crash) found(m, { kind: 'check.js crashed', more: c.crash }, false, flags); if (!c) { kept++; add(m); } } seed += step;
+      if (!c && !real) add(src, true); let kept = 0; for (let k = 0; k < 150 && kept < 8; k++) { const m = k % 5 ? make(seed, k + 1) : mutate(src, seed * 100 + k); if (m === src) continue; count.naughty++; const c = checked(m); if (c?.crash) found(m, { kind: 'check.js crashed', more: c.crash }, false, flags); if (!c && (!real || refused(m))) { kept++; add(m); } } seed += step;
     }
     let bin; try { bin = build(batch.map(b => b.src), flags, `b${id}`); } catch (e) { let one = 0; for (const b of batch) { const bad = judge(b.src, `s${id}`, false, flags); if (bad) { found(b.src, bad, false, flags); one++; } } if (!one) console.log(JSON.stringify({ find: `only together: ${String(e.message ?? e.what ?? e).slice(0, 200)}`, file: `seeds up to ${seed}` })); continue; }
     batch.forEach((b, i) => { count.ran++; if (b.want.end === 'trap') count.traps++; const bad = outcome(bin, i, b.want); if (bad) found(b.src, bad, false, flags); });
@@ -70,7 +72,7 @@ if (flag('--one')) { const src = readFileSync(flag('--one'), 'utf8'); for (const
 else if (flag('--worker')) worker(+flag('--worker'), +flag('--step'), +flag('--until'));
 else {
   const jobs = +flag('--jobs', 4), until = Date.now() + 1000 * +flag('--seconds', 60), total = {}, seen = {}; let left = jobs, next = 0;
-  for (let i = 0; i < jobs; i++) { const p = spawn(process.execPath, [fileURLToPath(import.meta.url), '--worker', String(i), '--step', String(jobs), '--until', String(until), '--from', flag('--from', '0'), ...argv.includes('--raw') ? ['--raw'] : []], { stdio: ['ignore', 'pipe', 'inherit'] }); let buf = '';
+  for (let i = 0; i < jobs; i++) { const p = spawn(process.execPath, [fileURLToPath(import.meta.url), '--worker', String(i), '--step', String(jobs), '--until', String(until), '--from', flag('--from', '0'), ...argv.includes('--raw') ? ['--raw'] : [], ...real ? ['--real', flag('--real')] : []], { stdio: ['ignore', 'pipe', 'inherit'] }); let buf = '';
     p.stdout.on('data', d => { buf += d; const l = buf.split('\n'); buf = l.pop(); for (const x of l) { const m = JSON.parse(x); if (m.find) console.log(`${m.find}\n    ${m.file}`); else { for (const k in m.count) total[k] = (total[k] ?? 0) + m.count[k]; for (const k in m.seen) seen[k] = (seen[k] ?? 0) + m.seen[k]; next = Math.max(next, m.next); } } });
     p.on('close', () => { if (!--left) { console.log(total, `next --from ${next}`); for (const [k, n] of Object.entries(seen).sort((a, b) => b[1] - a[1])) console.log(String(n).padStart(6), k); process.exitCode = Object.keys(seen).length ? 1 : 0; } }); }
 }

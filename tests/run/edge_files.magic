@@ -1,0 +1,13 @@
+fn main() ! IoError {
+    var s = ""
+    s.push_char(0x1f34b)
+    try make_folder("fruit")
+    try append_file("fruit/a", s)
+    assert is_file("fruit/a")
+    print(try read_file("fruit/a"))
+    print(try list_folder("fruit"))
+    try remove_file("fruit/a")
+    assert not is_file("fruit/a")
+    assert env("") == none
+    print(try run("/usr/bin/true", []))
+}

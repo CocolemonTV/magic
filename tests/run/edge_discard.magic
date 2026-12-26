@@ -1,0 +1,7 @@
+fn ignore(_: Int) {}
+fn discard(_: Int, take _: Str, _: Bool) {}
+
+fn main() {
+    ignore(1)
+    discard(2, "a".repeat(20), true)
+}

@@ -149,7 +149,17 @@ test('mutable fields may be disjoint, indexed arguments may alias', () => {
     main('var p = Pair(x: 0, y: 1)\nswap(mut p.x, mut p.y)'));
   rejects(swap + main('var a = [1, 2]\nswap(mut a[0], mut a[1])'), /overlap/);
   program(main('var xs = [1]\nxs.push(xs[0] + 1)'));
-  rejects(main('var xs = [1]\nxs.push(xs[0])'), /overlap/);
+  program(main('var xs = [1]\nxs.push(xs[0])'));
+  rejects(main('var xs = ["a"]\nxs.push(xs[0])'), /view/);
+});
+
+test('a copied argument does not release a mutable place or a view', () => {
+  rejects(main('var s = " ab "\ns += s.trim()'), /view/);
+  rejects(main('var a = ["x", "y"]\na[0] += a[1].trim()'), /view/);
+  rejects(main('var a = [1]\ntogether { print(a[0])\na.push(2) }'), /together/);
+  rejects('fn set(mut x: Int, n: Int) { x = n }\n' +
+    'fn clear(mut a: List[Int]) -> Int { a.clear()\nreturn 1 }\n' +
+    main('var a = [1]\nset(mut a[0], clear(mut a))'), /view/);
 });
 
 test('a later call cannot invalidate either source of a projected view', () => {

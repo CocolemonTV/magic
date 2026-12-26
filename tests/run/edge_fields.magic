@@ -1,0 +1,13 @@
+struct Pair {
+    a: Str
+    b: Str
+
+    fn join(mut self) { self.a += self.b }
+}
+
+fn main() {
+    var p = Pair(a: "one", b: "two")
+    p.join()
+    p.b += p.a.trim()
+    print(p.b)
+}
