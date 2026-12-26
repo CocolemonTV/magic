@@ -88,7 +88,16 @@ export function emit(core, { test = false, leaks = false } = {}) {
   }
   const fieldName = (f, i) => `f${i}_${clean(f.name)}`;
   const field = (x, f, i) => `(${x}).${fieldName(f, i)}`;
-  const access = (x, f, i) => f.boxed ? `(*${field(x, f, i)})` : field(x, f, i);
+  // An absent recursive child needs no allocation. Reads still need an address.
+  const emptyOptions = new Set();
+  const optionalBox = f => f.boxed && f.t.k === 'opt';
+  function access(x, f, i) {
+    const p = field(x,f,i);
+    if (!optionalBox(f)) return f.boxed ? `(*${p})` : p;
+    const c = ct(f.t);
+    emptyOptions.add(c);
+    return `(*(${p} ? ${p} : &none_${c}))`;
+  }
   const tag = (x, i) => `(${x}).data.v${i}`;
   const param = (p, id = '') => {
     const t = ct(p.t);
@@ -146,7 +155,8 @@ export function emit(core, { test = false, leaks = false } = {}) {
       return c;
     }
     for (const t of declarations) if (typeof t !== 'string') byValue(t);
-    return [...forwards, ...declarations.filter(t => typeof t === 'string'), ...defs, ...entries];
+    const empty = [...emptyOptions].map(c => `static const ${c} none_${c} = {0};`);
+    return [...forwards, ...declarations.filter(t => typeof t === 'string'), ...defs, ...entries, ...empty];
   }
 
   const each = (x, body) => block(`for (int64_t i = 0; i < (${x}).len; ++i)`, body);
@@ -198,14 +208,31 @@ export function emit(core, { test = false, leaks = false } = {}) {
         if (t.drop != null) line(`${functions.get(t.drop).c}(x);`);
         variants(t, '*x', (v,i) => v.fields.forEach((f,j) => {
           const obj = i == null ? '*x' : tag('*x', i);
-          if (f.boxed) defer(f.t, field(obj,f,j), true);
+          if (optionalBox(f)) block(`if (${field(obj,f,j)})`, () => defer(f.t, field(obj,f,j), true));
+          else if (f.boxed) defer(f.t, field(obj,f,j), true);
           else drop(f.t, field(obj,f,j), 'stack');
         }));
     }
   }
   function storeField(obj, f, i, value, loc) {
-    if (f.boxed) line(`${field(obj,f,i)} = m_alloc(NULL, 1, sizeof(${ct(f.t)}), ${loc});`);
-    line(`${access(obj,f,i)} = ${value};`);
+    const p = field(obj,f,i);
+    if (!f.boxed) return line(`${p} = ${value};`);
+    function box(v) {
+      line(`${p} = m_alloc(NULL, 1, sizeof *${p}, ${loc});`);
+      line(`*${p} = ${v};`);
+    }
+    if (!optionalBox(f)) return box(value);
+    const v = declare(ct(f.t),value);
+    block(`if (${v}.some)`, () => box(v));
+    line(`else ${p} = NULL;`);
+  }
+  function takeField(obj, f, i, keep) {
+    const p = field(obj,f,i);
+    if (!keep) {
+      if (optionalBox(f)) block(`if (${p})`, () => drop(f.t,'*'+p));
+      else drop(f.t,access(obj,f,i));
+    }
+    if (f.boxed) line(`m_free(${p});`);
   }
   function copy(t, x, loc) {
     if (plain(t)) return x;
@@ -311,6 +338,12 @@ export function emit(core, { test = false, leaks = false } = {}) {
         line('m->ptr[i].val = val;');
         line('return;');
       });
+      line(`${insert(t)}(m, key, val, h, at);`);
+    });
+  }
+  function insert(t) {
+    const c = ct(t);
+    return helper('insert_'+c, id => `void ${id}(${c} *restrict m, ${ct(t.from)} key, ${ct(t.to)} val, uint64_t h, MAt at)`, () => {
       block('if (M_RARE(m->len == m->cap))', () => {
         line('m->cap = m_capacity(m->cap, m->len+1, at);');
         line('m->ptr = m_alloc(m->ptr, m->cap, sizeof *m->ptr, at);');
@@ -405,7 +438,7 @@ export function emit(core, { test = false, leaks = false } = {}) {
         });
         add(']');
       } else variants(t, '*x', (v,i) => {
-        add((i == null ? v.name.split('.').at(-1).split('[')[0] : v.name) + (v.fields.length || i == null ? '(' : ''));
+        add((i == null ? v.name.split('[')[0].split('.').at(-1) : v.name) + (v.fields.length || i == null ? '(' : ''));
         v.fields.forEach((f,j) => {
           add((j ? ', ' : '') + f.name + ': ');
           sub(f.t, access(i == null ? '*x' : tag('*x',i), f,j));
@@ -525,10 +558,7 @@ export function emit(core, { test = false, leaks = false } = {}) {
     let part = n.of;
     while (part.e === 'field') {
       const parent = place(part.of);
-      part.of.t.fields.forEach((f,i) => {
-        if (i !== part.i) drop(f.t,access(parent,f,i));
-        if (f.boxed) line(`m_free(${field(parent,f,i)});`);
-      });
+      part.of.t.fields.forEach((f,i) => takeField(parent,f,i,i === part.i));
       part = part.of;
     }
     const o = localOwner(part.local);
@@ -536,12 +566,25 @@ export function emit(core, { test = false, leaks = false } = {}) {
     return v;
   }
   function findMap(t, x, key) {
-    return declare('int64_t',`${lookup(t)}(&${x}, &${key}, ${hash(t.from,key)})`);
+    // Let C reuse a probe across has(k) followed by an update of the same key.
+    const c = ct(t);
+    const find = helper('find_'+c, id => `__attribute__((pure)) int64_t ${id}(const ${c} *m, const ${ct(t.from)} *key)`, () => {
+      line(`return ${lookup(t)}(m, key, ${hash(t.from,'*key')});`);
+    });
+    return declare('int64_t',`${find}(&${x}, &${key})`);
   }
-  function place(n) {
+  function place(n, write = false) {
     if (n.e === 'local') return localValue(n.local);
     const a = expr(n.of, true).x, t = n.of.t;
-    if (n.e === 'field') return access(a,t.fields[n.i],n.i);
+    if (n.e === 'field') {
+      const f = t.fields[n.i], p = field(a,f,n.i);
+      if (!write || !optionalBox(f)) return access(a,f,n.i);
+      block(`if (!${p})`, () => {
+        line(`${p} = m_alloc(NULL, 1, sizeof *${p}, ${at(n)});`);
+        line(`*${p} = (${ct(f.t)}){0};`);
+      });
+      return `(*${p})`;
+    }
     const i = expr(n.at).x;
     if (t.k === 'map') {
       const j = findMap(t,a,i);
@@ -632,9 +675,18 @@ export function emit(core, { test = false, leaks = false } = {}) {
     return '0';
   }
 
-  function fileCall(t, path, text, loc) {
-    const r = declare(ct(t),'{0}');
-    const err = declare('int',`m_file(${path}, ${text ? 'NULL, &'+text : '&'+r+'.value, NULL'}, ${loc})`);
+  function fileCall(name, t, path, arg, loc) {
+    const r = declare(ct(t),'{0}'), out = '&'+r+'.value';
+    let call;
+    switch (name) {
+      case 'read_file': call = `m_file(${path}, "rb", ${out}, NULL, ${loc})`; break;
+      case 'write_file': case 'append_file':
+        call = `m_file(${path}, "${name === 'append_file' ? 'ab' : 'wb'}", NULL, &${arg}, ${loc})`; break;
+      case 'run': call = `m_run(${path}, ${arg}, ${out}, ${loc})`; break;
+      case 'list_folder': call = `m_list_folder(${path}, ${out}, ${loc})`; break;
+      default: call = `m_${name}(${path}, ${loc})`;
+    }
+    const err = declare('int',call);
     block(`if (${err})`, () => {
       const e = r+'.error';
       line(`${r}.failed = true;`);
@@ -659,7 +711,14 @@ export function emit(core, { test = false, leaks = false } = {}) {
       case 'exit': line(`exit((int)${x});`); break;
       case 'clock': return 'm_clock()';
       case 'args': return `m_args(${loc})`;
-      case 'read_file': case 'write_file': return fileCall(t,x,a,loc);
+      case 'is_file': return `m_is_file(${x}, ${loc})`;
+      case 'read_file': case 'write_file': case 'append_file': case 'list_folder':
+      case 'make_folder': case 'remove_file': case 'run': return fileCall(name,t,x,a,loc);
+      case 'env': {
+        const r = declare(ct(t),'{0}');
+        line(`${r}.some = m_env(${x}, &${r}.value, ${loc});`);
+        return r;
+      }
       case 'read_all': return `m_read_all(stdin, ${loc})`;
       case 'read_line': {
         const r = declare(ct(t),'{0}');
@@ -696,6 +755,7 @@ export function emit(core, { test = false, leaks = false } = {}) {
       }
       case 'Str.push': line(`m_append(&${x}, ${a}, ${loc});`); break;
       case 'Str.push_byte': line(`m_byte(&${x}, ${a}, ${loc});`); break;
+      case 'Str.push_char': line(`m_push_char(&${x}, ${a}, ${loc});`); break;
       case 'Str.reserve': line(`m_reserve(&${x}, ${a}, ${loc});`); break;
       case 'Str.clear': line(`(${x}).len = 0;`); break;
       default: return `${name === 'ln' ? 'log' : name}${t.bits === 32 ? 'f' : ''}(${[x,a].filter(Boolean).join(', ')})`;
@@ -725,7 +785,7 @@ export function emit(core, { test = false, leaks = false } = {}) {
   function call(n, view = false) {
     const mark = owners.length;
     const target = n.e === 'callptr' ? expr(n.of).x : functions.get(n.fn)?.c;
-    const values = n.args.map(a => expr(a.value, a.mode === 'mut'));
+    const values = n.args.map(a => expr(a.value, a.mode === 'mut' ? 'mut' : false));
     let init;
     if (n.e === 'built') init = builtin(n,values);
     else if (n.e === 'extern') init = external(n,values);
@@ -799,7 +859,7 @@ export function emit(core, { test = false, leaks = false } = {}) {
         return fresh(t,Number.isNaN(v) ? 'NAN' : !Number.isFinite(v) ? (v < 0 ? '-INFINITY' : 'INFINITY') : Object.is(v,-0) ? '-0.0' : Number.isInteger(v) && Math.abs(v)<1e21 ? v+'.0' : String(v));
       }
       case 'local': case 'field': case 'index': {
-        const x = place(n);
+        const x = place(n,ref === 'mut');
         return ref || !plain(t) ? { t,x } : fresh(t,x);
       }
       case 'slice': {
@@ -884,14 +944,38 @@ export function emit(core, { test = false, leaks = false } = {}) {
     for (let i = owners.length-1; i >= 0; i--) if (owners[i] !== skip) release(owners[i]);
     line(`return ${r};`);
   }
+  // Reuse the probe in m[k] = (m.get(k) else initial) + step. Even a
+  // single intervening call could change the key or resize the map.
+  function updateMap(p, value, loc) {
+    const simple = v => v && ['int','float','local'].includes(v.e);
+    const same = (a,b) => a.e === 'local' && b.e === 'local' && a.local.id === b.local.id;
+    if (value.e !== 'bin' || value.t.k !== 'num' || !simple(value.r)) return false;
+    const left = value.l;
+    if (left.e !== 'else' || left.body.length || !simple(left.value) || left.of.e !== 'view') return false;
+    const get = left.of.of, key = p.at.e === 'copy' ? p.at.of : p.at;
+    if (get.name !== 'Map.get' || !same(p.of,get.args[0].value) || !same(key,get.args[1].value)) return false;
+    const m = expr(p.of,true), k = expr(key,true), t = m.t;
+    const h = declare('uint64_t',hash(t.from,k.x));
+    const i = declare('int64_t',`${lookup(t)}(&${m.x}, &${k.x}, ${h})`);
+    const slot = `(${m.x}).ptr[${i}].val`;
+    const a = declare(ct(value.t),`${i} >= 0 ? ${slot} : ${expr(left.value).x}`);
+    const result = declare(ct(value.t),math(value.t,value.op,a,expr(value.r).x,at(value)));
+    block(`if (${i} >= 0)`, () => line(`${slot} = ${result};`));
+    block('else', () => scope(() => {
+      const owned = give(expr(p.at));
+      line(`${insert(t)}(&${m.x}, ${owned}, ${result}, ${h}, ${loc});`);
+    }));
+    return true;
+  }
   function assign(n) {
-    const p = n.place, v = expr(n.value), loc = at(n);
+    const p = n.place, loc = at(n);
     if (!n.op && p.e === 'index' && p.of.t.k === 'map') {
-      const m = expr(p.of,true), k = expr(p.at);
+      if (updateMap(p,n.value,loc)) return;
+      const v = expr(n.value), m = expr(p.of,true), k = expr(p.at);
       line(`${put(m.t)}(&${m.x}, ${give(k)}, ${give(v)}, ${loc});`);
       return;
     }
-    const x = place(p);
+    const v = expr(n.value), x = place(p,true);
     if (n.op) {
       if (p.t === STR) line(`m_extend(&${x}, ${v.x}, ${loc});`);
       else line(`${x} = ${math(p.t,n.op.replace(/=$/,''),x,v.x,loc)};`);
@@ -960,10 +1044,7 @@ export function emit(core, { test = false, leaks = false } = {}) {
           variant.fields.forEach((f,j) => {
             const l = binds.find(b => b.field === j)?.local;
             if (l) bind(l,access(obj,f,j));
-            if (n.take) {
-              if (!l) drop(f.t,access(obj,f,j));
-              if (f.boxed) line(`m_free(${field(obj,f,j)});`);
-            }
+            if (n.take) takeField(obj,f,j,l);
           });
         } else if (binds.length) {
           bind(binds[0].local,v.t.k === 'opt' && !arm.tests[0]?.any ? x+'.value' : x);
@@ -1072,10 +1153,20 @@ export function emit(core, { test = false, leaks = false } = {}) {
         if (n.else?.length) block('else', () => scope(() => statements(n.else)));
         break;
       case 'iflet': {
-        const v = expr(n.of,true);
-        if (n.local.mode === 'own') give(v);
-        block(`if ((${v.x}).some)`, () => scope(() => {
-          bind(n.local,`(${v.x}).value`);
+        const f = n.of.e === 'field' && n.of.of.t.fields[n.of.i];
+        let cond, value;
+        if (f && optionalBox(f)) {
+          const p = field(expr(n.of.of,true).x,f,n.of.i);
+          cond = `${p} && ${p}->some`;
+          value = `${p}->value`;
+        } else {
+          const v = expr(n.of,true);
+          if (n.local.mode === 'own') give(v);
+          cond = `(${v.x}).some`;
+          value = `(${v.x}).value`;
+        }
+        block(`if (${cond})`, () => scope(() => {
+          bind(n.local,value);
           statements(n.then);
         }));
         if (n.else?.length) block('else', () => scope(() => statements(n.else)));

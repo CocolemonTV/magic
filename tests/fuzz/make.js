@@ -212,7 +212,7 @@ export function make(seed) {
     if (n < 28) return tree();
     if (n === 28) { quiet = true; const a = call(one(['Int', 'Str', 'List[Str]', 'Tree']), 2), b = call(one(['Int', 'Str', 'List[Pair]', 'Tree']), 2); quiet = false; if (!a || !b || (a + b).includes('try')) return; const ta = fns.find(f => a.startsWith(f.name + '(')), [x, y] = [name('v'), name('v')]; line('together {'); line(`    let ${x} = ${a}`); line(`    let ${y} = ${b}`); line('}'); line(`print(${x})`); line(`print(${y})`); return ta; }
     const f = one(fns.filter(f => f.fails)); if (!f) return; const c = call(f.ret, 0, true); if (!c) return; const g = fns.find(x => c.startsWith(x.name + '(')); if (!g.fails) { line(`_ = ${c}`); return; }
-    if (chance(0.5)) { const v = add(g.ret, 'var'); vars.pop(); line(`var ${v.name}${opt(g.ret) ? `: ${g.ret}` : ''} = ${c} else ${bare(g.ret, 2)}`); vars.push(v); } else { const e = name('v'), v = name('v'); line(`let ${v} = ${c} else (${e}) {`); line(`    print(${e})`); line(`    ${bare(g.ret, 2)}`); line('}'); add(g.ret, 'let', v); }
+    if (chance(0.5)) { const v = add(g.ret, 'var'); vars.pop(); line(`var ${v.name}${opt(g.ret) ? `: ${g.ret}` : ''} = ${c} else ${bare(g.ret, 2)}`); vars.push(v); } else { const e = name('v'), v = name('v'); line(`let ${v} = ${c} else (${e}) {`); line(`    print(${e})`); line(`    ${bare(g.ret, 2)}`); line('}'); add(g.ret, 'let', v).from = out.length; }
   }
   function change() {
     const t = one(TYPES.filter(t => list(t) || map(t))), p = place(t, 'mut'); if (!p) return; const x = inner(t);
@@ -229,7 +229,7 @@ export function make(seed) {
   function fn(n, params, ret, fails) {
     now = { ret, fails }; vars = []; lost = []; used = new Map(); loop = 0; tab = 0; budget = 9 + r(14); const depth = params.map(([mode, t]) => { const v = add(t, mode === 'look' ? 'look' : mode === 'mut' ? 'var' : 'var'); v.param = mode === 'mut'; v.mode = mode; v.from = 0; return v; });
     line(`fn ${n}(${depth.map(v => `${v.mode === 'look' ? '' : v.mode + ' '}${v.name}: ${v.t}`).join(', ')})${ret ? ` -> ${ret}` : ''}${fails ? ' ! Oops' : ''} {`); for (const v of vars) v.from = out.length; const at = vars.length; tab = 1; while (budget > 0) statement(); used = new Map();
-    for (const v of vars) if (idle(v)) line(`print(${v.name})`); if (ret) line(`return ${fresh(ret)}`); line('}'); line; tab = 0; out.push(''); return at;
+    for (const v of vars) if (idle(v)) line(`print(${v.name})`); if (ret) line(`return ${fresh(ret)}`); tab = 0; line('}'); out.push(''); return at;
   }
   for (let i = 0; i < 2 + r(3); i++) { const params = Array.from({ length: 1 + r(3) }, () => [one(['look', 'mut', 'take']), one(TYPES)]), ret = one(TYPES), fails = chance(0.35); fn(`f${i}`, params, ret, fails); fns.push({ name: `f${i}`, params, ret, fails, loud: true }); }
   fn('body', [], null, true); return `${HEAD}\n${out.join('\n')}\nfn main() {\n    body() else (e) {\n        print("failed: {e}")\n    }\n}\n`;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmdirSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { emit } from './emit.js';
@@ -159,6 +159,21 @@ test('maps grow, probe, overwrite, remove and iterate in insertion order', () =>
   for (const seed of ['0','1','99871']) run({ seed,stdout:'["b": "2", "a": "1"]\n2\n"1"\n["b", "a"]\n["2b", "1a"]\n"2b"\n1a\n[:]\n' });
 });
 
+test('map updates reuse only a stable key and keep arithmetic checks', () => {
+  const t = map(STR,INT), m = local('m',t), k = local('key',STR);
+  const arg = local('key',STR,'mut'), step = fun('step',[set(get(arg),str('b')),ret(int(2))],[arg],INT);
+  const read = view(built('Map.get',opt(INT),get(m),get(k)));
+  const add = by => set(index(get(m),copy(get(k))),bin('+',otherwise(read,int(0)),by));
+  const run = build('update',[
+    letIn(m,e('maplit',t,{ items:[] })),letIn(k,text('a')),
+    add(int(1)),add(int(1)),add(call(step,mut(get(k)))),print(get(m)),
+    s('if',{ cond:eq(built('read_all',STR),str('overflow')),then:[add(int(9223372036854775807n))],else:[] })
+  ],[step]);
+  const stdout = '["a": 2, "b": 4]\n';
+  run({ stdout });
+  run({ stdout,input:'overflow',status:70,stderr:'trapped: integer overflow\n  at shop.magic:12\n' });
+});
+
 const member = (name,t,boxed = false) => ({ name,t,boxed });
 const variant = (t,i,...fields) => e('variant',t,{ i,fields });
 
@@ -261,6 +276,23 @@ test('million-node recursive optional chain releases without recursion', () => {
   ],[],{ types:[node,link] })({ stdout:'999999\n' });
 });
 
+test('absent recursive fields support views, copies, mutation, replacement and moves', () => {
+  const node = struct('Branch'), link = opt(node);
+  node.fields = [member('label',STR),member('left',link,true),member('right',link,true)];
+  const leaf = name => make(node,text(name),none(node),none(node));
+  const arg = local('child',link,'mut'), branch = local('branch',node,'own',true);
+  const fill = fun('fill',[set(get(arg),some(leaf('new')))],[arg]);
+  const left = field(get(branch),1), right = field(get(branch),2);
+  const child = local('child',node,'view');
+  build('branches',[
+    letIn(branch,leaf('root')),check(copy(get(branch)),get(branch)),print(left),
+    drop(call(fill,mut(left))),check(right,none(node)),
+    s('iflet',{ local:child,of:left,then:[print(field(get(child),0))],else:[] }),
+    set(right,copy(left)),set(left,none(node)),print(move(right)),
+    set(get(branch),leaf('again')),print(move(left))
+  ],[fill])({ stdout:'none\nnew\nBranch(label: "new", left: none, right: none)\nnone\n' });
+});
+
 test('together captures by mode, joins threads and writes whole lines', () => {
   const s1 = local('a',STR,'own',true), s2 = local('b',STR), n = local('n',INT);
   const x = local('x',STR,'own',true), i = local('i',INT), y = local('y',INT,'mut');
@@ -283,11 +315,16 @@ test('together captures by mode, joins threads and writes whole lines', () => {
   } });
 });
 
-test('file errors own their paths, test entry runs without main', () => {
+function ioError() {
   const io = enumeration('IoError');
   io.variants = ['NotFound','Denied','Other'].map((name,i) => ({
     name,fields:[member('path',STR),...(i === 2 ? [member('why',STR)] : [])]
   }));
+  return io;
+}
+
+test('file errors own their paths, test entry runs without main', () => {
+  const io = ioError();
   const path = str(dir+'roundtrip.txt');
   const read = p => built('read_file',res(STR,io),p);
   const run = fun('run',[
@@ -300,9 +337,61 @@ test('file errors own their paths, test entry runs without main', () => {
     ({ stdout:'no file\nran\n' });
 });
 
+test('folders list names in byte order, append creates and keeps bytes, remove only unlinks files', () => {
+  const io = ioError(), name = dir+'folder-'+process.pid, path = text(name);
+  const file = text(name+'/z'), other = text(name+'/.a'), bad = text(name+'/z\0extra');
+  const action = (op,...vs) => built(op,res(UNIT,io),...vs);
+  const names = () => attempt(built('list_folder',res(list(STR),io),path));
+  const isFile = p => built('is_file',BOOL,p);
+  const err = local('err',io), why = local('why',STR,'view');
+  const failed = otherwise(action('remove_file',bad),null,[
+    s('switch',{ on:get(err),take:false,arms:[
+      { tests:[{ variant:2 }],binds:[{ local:why,field:1 }],body:[check(built('Str.is_empty',BOOL,get(why)),bool(false))] },
+      { tests:[{ any:true }],binds:[],body:[s('trap',{ text:str('wrong error') })] }
+    ] })
+  ],err);
+  build('folders',[
+    drop(attempt(action('make_folder',path))),drop(attempt(action('make_folder',path))),
+    check(isFile(path),bool(false)),check(names(),array(STR)),
+    drop(attempt(action('append_file',file,text('one\0')))),
+    drop(attempt(action('append_file',file,text('two')))),
+    drop(attempt(action('write_file',other,str('')))),
+    check(names(),array(STR,str('.a'),str('z'))),check(isFile(bad),bool(false)),
+    drop(failed),check(isFile(file),bool(true)),
+    check(attempt(built('read_file',res(STR,io),file)),str('one\0two')),
+    drop(attempt(action('remove_file',file))),drop(attempt(action('remove_file',other))),
+    check(isFile(file),bool(false)),drop(action('remove_file',path)),check(names(),array(STR))
+  ],[],{ err:io })();
+  rmdirSync(name);
+});
+
+test('programs share output, receive exact arguments and return exit codes', () => {
+  const io = ioError();
+  const run = (name,...vs) => built('run',res(INT,io),text(name),array(STR,...vs.map(str)));
+  const env = name => built('env',opt(STR),text(name));
+  build('run',[
+    check(env('MAGIC_SEED'),some(str('123'))),check(env('MAGIC_SEED\0'),none(STR)),
+    print(str('first')),check(attempt(run('printf','%s|%s\\n','a b','$HOME;*')),int(0)),
+    check(attempt(run('/usr/bin/false')),int(1)),
+    check(otherwise(run('printf','a\0b'),int(-1)),int(-1)),
+    check(otherwise(run(dir+'missing-command'),int(-2)),int(-2))
+  ],[],{ err:io })({ stdout:'first\na b|$HOME;*\n' });
+});
+
+test('push_char encodes the limits of each UTF-8 width', () => {
+  const codes = [0,127,128,2047,2048,0xd7ff,0xe000,0xffff,0x10000,0x10ffff];
+  const out = local('out',STR);
+  build('utf8',[
+    letIn(out,str('a')),...codes.map(c => change('Str.push_char',mut(get(out)),int(c))),
+    check(get(out),str('a'+String.fromCodePoint(...codes)))
+  ])();
+});
+
 test('traps flush output, carry source positions and exit 70', () => {
-  const n = local('number',INT);
+  const n = local('number',INT), out = local('text',STR);
   const bad = [
+    ...[-1,0xd800,0xdfff,0x110000].map(c =>
+      [change('Str.push_char',mut(get(out)),int(c)),'invalid Unicode code point']),
     [s('trap',{ text:text('ouch') }),'ouch'],
     [check(int(1),int(2)),'assertion failed: a == b\n  left: 1\n  right: 2'],
     [drop(index(array(INT,int(1),int(2),int(3)),int(5))),'index 5 is past the end of a list of 3'],
@@ -316,6 +405,7 @@ test('traps flush output, carry source positions and exit 70', () => {
   ];
   const run = build('trap',[
     print(str('before')),
+    letIn(out,str('')),
     letIn(n,otherwise(built('Str.to_int',opt(INT),built('read_all',STR)),int(-1))),
     ...bad.map(([stmt],i) => s('if',{ cond:eq(get(n),int(i)),then:[stmt],else:[] }))
   ]);
@@ -344,11 +434,16 @@ test('large plain records, structured map keys and boxed enum payloads', () => {
   const update = fun('update',[set(field(get(k),0),int(9)),ret(get(k))],[k],t);
   const m = map(t,STR), data = local('places',m);
   const tree = enumeration('Tree');
-  tree.variants = [{ name:'End',fields:[] },{ name:'Branch',fields:[member('leaf',tree,true),member('label',STR)] }];
+  tree.variants = [
+    { name:'End',fields:[] },
+    { name:'Branch',fields:[member('leaf',tree,true),member('label',STR)] },
+    { name:'Link',fields:[member('child',opt(tree),true)] }
+  ];
   const node = local('node',tree,'own',true), child = local('child',tree);
   build('records',[
     letIn(data,e('maplit',m,{ items:[[pos,text('here')]] })),print(index(get(data),pos)),
     print(call(update,take(pos))),
+    check(copy(variant(tree,2,none(tree))),variant(tree,2,none(tree))),
     letIn(node,variant(tree,1,variant(tree,0),text('discarded'))),check(copy(get(node)),get(node)),
     s('switch',{ take:true,on:move(get(node)),arms:[
       { tests:[{ variant:1 }],binds:[{ local:child,field:0 }],body:[print(get(child))] },

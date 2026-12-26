@@ -4,18 +4,22 @@
 #define _DEFAULT_SOURCE 1
 #define _DARWIN_C_SOURCE 1
 #define _XOPEN_SOURCE 700
+#include <dirent.h>
 #include <errno.h>
 #include <float.h>
 #include <inttypes.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -136,8 +140,16 @@ static inline uint64_t m_hash_str(MStr s) {
         s.ptr += 8;
         s.len -= 8;
     }
+    // Fixed-size loads keep short keys out of the general memcpy path.
     word = 0;
-    if (s.len) memcpy(&word, s.ptr, (size_t)s.len);
+    if (s.len >= 4) {
+        uint32_t first, last;
+        memcpy(&first, s.ptr, 4);
+        memcpy(&last, s.ptr + (s.len-4), 4);
+        word = ((uint64_t)first << 32) | last;
+    } else if (s.len) {
+        word = ((uint64_t)s.ptr[0] << 16) | ((uint64_t)s.ptr[s.len/2] << 8) | s.ptr[s.len-1];
+    }
     return m_mix(h ^ word);
 }
 
@@ -153,11 +165,13 @@ typedef void (*MStep)(MStack *, void *);
 typedef struct { MStep step; void *value; } MJob;
 struct MStack { MJob *ptr; int64_t len, cap; };
 
+static void m_grow_stack(MStack *s) {
+    s->cap = m_capacity(s->cap, s->len + 1, m_runtime);
+    s->ptr = m_alloc(s->ptr, s->cap, sizeof(MJob), m_runtime);
+}
+
 static inline void m_defer(MStack *s, MStep fn, void *value) {
-    if (s->len == s->cap) {
-        s->cap = m_capacity(s->cap, s->len + 1, m_runtime);
-        s->ptr = m_alloc(s->ptr, s->cap, sizeof(MJob), m_runtime);
-    }
+    if (M_RARE(s->len == s->cap)) m_grow_stack(s);
     s->ptr[s->len++] = (MJob){fn, value};
 }
 
@@ -203,6 +217,23 @@ static inline void m_append(MStr *restrict s, MStr a, MAt at) {
     if (n > s->cap) m_reserve(s, n, at);
     memcpy(s->ptr + s->len, a.ptr, (size_t)a.len);
     s->len = n;
+}
+
+static void m_push_char(MStr *s, int64_t code, MAt at) {
+    if ((uint64_t)code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff))
+        M_TRAP("invalid Unicode code point", at);
+    if (code < 0x80) {
+        m_byte(s, (uint8_t)code, at);
+        return;
+    }
+    uint8_t bytes[4];
+    int n = code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    for (int i = n - 1; i > 0; --i) {
+        bytes[i] = 0x80 | (code & 63);
+        code >>= 6;
+    }
+    bytes[0] = (n == 2 ? 0xc0 : n == 3 ? 0xe0 : 0xf0) | code;
+    m_append(s, (MStr){bytes, n, 0}, at);
 }
 
 static inline MStr m_cat(MStr a, MStr b, MAt at) {
@@ -425,10 +456,14 @@ static MStr m_read_all(FILE *in, MAt at) {
     return s;
 }
 
-static int m_file(MStr path, MStr *read_into, const MStr *write_from, MAt at) {
-    if (path.len && memchr(path.ptr, 0, (size_t)path.len)) return EINVAL;
+static bool m_has_zero(MStr s) {
+    return s.len && memchr(s.ptr, 0, (size_t)s.len);
+}
+
+static int m_file(MStr path, const char *mode, MStr *read_into, const MStr *write_from, MAt at) {
+    if (m_has_zero(path)) return EINVAL;
     char *p = m_cstr(path, at);
-    FILE *f = fopen(p, read_into ? "rb" : "wb");
+    FILE *f = fopen(p, mode);
     int err = f ? 0 : errno;
     m_free(p);
     if (!f) return err;
@@ -438,6 +473,119 @@ static int m_file(MStr path, MStr *read_into, const MStr *write_from, MAt at) {
     if (fclose(f) && !err) err = errno;
     if (err && read_into) m_str_free(read_into);
     return err;
+}
+
+static bool m_is_file(MStr path, MAt at) {
+    if (m_has_zero(path)) return false;
+    char *p = m_cstr(path, at);
+    struct stat info;
+    bool ok = !stat(p, &info) && S_ISREG(info.st_mode);
+    m_free(p);
+    return ok;
+}
+
+static int m_make_folder(MStr path, MAt at) {
+    if (m_has_zero(path)) return EINVAL;
+    char *p = m_cstr(path, at);
+    int err = mkdir(p, 0777) ? errno : 0;
+    struct stat info;
+    if (err == EEXIST && !stat(p, &info) && S_ISDIR(info.st_mode)) err = 0;
+    m_free(p);
+    return err;
+}
+
+static int m_remove_file(MStr path, MAt at) {
+    if (m_has_zero(path)) return EINVAL;
+    char *p = m_cstr(path, at);
+    int err = unlink(p) ? errno : 0;
+    m_free(p);
+    return err;
+}
+
+static int m_by_name(const void *a, const void *b) {
+    return m_cmp(*(const MStr *)a, *(const MStr *)b);
+}
+
+static int m_list_folder(MStr path, MStrings *out, MAt at) {
+    if (m_has_zero(path)) return EINVAL;
+    char *p = m_cstr(path, at);
+    DIR *dir = opendir(p);
+    int err = dir ? 0 : errno;
+    m_free(p);
+    if (!dir) return err;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) { err = errno; break; }
+        const char *name = entry->d_name;
+        if (strcmp(name, ".") && strcmp(name, ".."))
+            m_push_string(out, m_copy(m_bytes(name), at), at);
+    }
+    if (closedir(dir) && !err) err = errno;
+    if (err) {
+        for (int64_t i = 0; i < out->len; ++i) m_str_free(&out->ptr[i]);
+        m_free(out->ptr);
+    } else if (out->len > 1) qsort(out->ptr, (size_t)out->len, sizeof(MStr), m_by_name);
+    return err;
+}
+
+static bool m_env(MStr name, MStr *out, MAt at) {
+    if (!name.len || m_has_zero(name) || memchr(name.ptr, '=', (size_t)name.len)) return false;
+    char *p = m_cstr(name, at);
+    const char *value = getenv(p);
+    if (value) *out = m_copy(m_bytes(value), at);
+    m_free(p);
+    return value != NULL;
+}
+
+// Search PATH explicitly so a file without an executable header never goes to a shell.
+static int m_spawn(pid_t *pid, char **argv, MAt at) {
+    extern char **environ;
+    if (strchr(argv[0], '/')) return posix_spawn(pid, argv[0], NULL, NULL, argv, environ);
+    const char *path = getenv("PATH");
+    if (!path) path = "/usr/bin:/bin";
+    MStr file = {0};
+    int err = ENOENT;
+    for (;;) {
+        const char *end = strchr(path, ':');
+        int64_t n = end ? end-path : (int64_t)strlen(path);
+        file.len = 0;
+        if (n) {
+            m_append(&file, (MStr){(uint8_t *)path, n, 0}, at);
+            m_byte(&file, '/', at);
+        }
+        m_append(&file, m_bytes(argv[0]), at);
+        m_byte(&file, 0, at);
+        int rc = posix_spawn(pid, (char *)file.ptr, NULL, NULL, argv, environ);
+        if (rc == EACCES) err = rc;
+        else if (rc != ENOENT && rc != ENOTDIR) { err = rc; break; }
+        if (!end) break;
+        path = end+1;
+    }
+    m_str_free(&file);
+    return err;
+}
+
+static int m_run(MStr program, MStrings args, int64_t *code, MAt at) {
+    if (m_has_zero(program)) return EINVAL;
+    if (!program.len) return ENOENT;
+    for (int64_t i = 0; i < args.len; ++i) if (m_has_zero(args.ptr[i])) return EINVAL;
+    char **argv = m_alloc(NULL, m_add_len(args.len, 2, at), sizeof *argv, at);
+    argv[0] = m_cstr(program, at);
+    for (int64_t i = 0; i < args.len; ++i) argv[i+1] = m_cstr(args.ptr[i], at);
+    argv[args.len+1] = NULL;
+    fflush(stdout);
+    pid_t pid;
+    int err = m_spawn(&pid, argv, at);
+    for (int64_t i = 0; i <= args.len; ++i) m_free(argv[i]);
+    m_free(argv);
+    if (err) return err;
+    int status;
+    while (waitpid(pid, &status, 0) < 0) if (errno != EINTR) return errno;
+    if (WIFEXITED(status)) *code = WEXITSTATUS(status);
+    else if (WIFSIGNALED(status)) *code = 128 + WTERMSIG(status);
+    else return EIO;
+    return 0;
 }
 
 static MStr m_reason(int err, MAt at) {

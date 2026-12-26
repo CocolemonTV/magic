@@ -1,0 +1,16 @@
+// One or two small changes that look unsafe. Most get refused. The ones check.js still accepts must do what the oracle says.
+export function mutate(src, seed) {
+  let s = Math.imul(seed + 7, 0x85ebca6b) >>> 0; const rnd = () => { s = s + 0x6d2b79f5 >>> 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }, r = n => Math.floor(rnd() * n), one = a => a[r(a.length)];
+  const cut = src.indexOf('\nfn f0(') + 1, end = src.lastIndexOf('\nfn main()'), head = src.slice(0, cut), tail = src.slice(end); let text = src.slice(cut, end);
+  const swap = (re, to) => { const all = [...text.matchAll(re)]; if (!all.length) return; const m = one(all); text = text.slice(0, m.index) + (typeof to === 'function' ? to(...m) : to) + text.slice(m.index + m[0].length); };
+  const lines = f => { const l = text.split('\n'), whole = l.map((x, i) => /^ {4}/.test(x) && !/[{([]$/.test(x) && !/^ *}/.test(x) && !/^ *\./.test(x) ? i : -1).filter(i => i >= 0); if (whole.length > 1) { f(l, whole); text = l.join('\n'); } };
+  const near = (l, i) => { const fnAt = l.slice(0, i + 1).findLastIndex(x => x.startsWith('fn ')); return [...new Set(l.slice(fnAt, i + 1).join('\n').match(/\bv\d+\b/g) ?? ['v1'])]; };
+  const kinds = [
+    () => swap(/\.copy\(\)/g, ''), () => swap(/\b(v\d+(?:\.\w+)*)\.copy\(\)/g, (_, p) => `take ${p}`), () => swap(/\btake (?=v\d)/g, ''), () => swap(/([(,] ?|= )(v\d+)(?=[,)\n])/g, (_, a, v) => `${a}take ${v}`), () => swap(/\btake (v\d+(?:\.\w+)*)/g, (_, p) => `${p}.copy()`),
+    () => lines((l, w) => { const i = one(w); l.splice(i, 0, l[i]); }), () => lines((l, w) => { l.splice(one(w), 1); }), () => lines((l, w) => { const i = one(w), j = one(w); [l[i], l[j]] = [l[j], l[i]]; }), () => lines((l, w) => { const [x] = l.splice(one(w), 1); l.splice(Math.min(one(w), l.length - 1), 0, x); }),
+    () => lines((l, w) => { const i = one(w), v = one(near(l, i)), u = one(near(l, i)), pad = /^ */.exec(l[i])[0]; l.splice(i, 0, pad + one([`${v}.clear()`, `_ = ${v}.pop()`, `${v}.push(${u}.copy())`, `${v}.push(take ${u})`, `${v} = ${u}.copy()`, `${v} = take ${u}`, `${v} += ${u}`, `${v} = []`, `${v} = ""`, `print(take ${v})`, `print(${v})`, `_ = keep(mut ${v}, ${u}.copy())`, `_ = keep(mut ${v}, take ${u})`, `${v}.reverse()`, `${v}.name = take ${u}`, `${v}.tags = []`, `${v}.name += ${v}.name`, `${v}.push(${v}[0].copy())`, `${v}.insert(0, ${v}.last() else ${u})`, `_ = mirror(take ${v})`])); }),
+    () => { const names = [...new Set(text.match(/\bv\d+\b/g) ?? [])], fnNames = m => { const at = text.lastIndexOf('\nfn ', m); const near = [...new Set(text.slice(Math.max(at, 0), m).match(/\bv\d+\b/g) ?? names)]; return one(near); }; const all = [...text.matchAll(/\bv\d+\b/g)]; if (!all.length) return; const m = one(all); text = text.slice(0, m.index) + fnNames(m.index) + text.slice(m.index + m[0].length); },
+    () => swap(/\b(let) (?=v\d+)/g, 'var '), () => swap(/match (v\d)/g, (_, v) => `match take ${v}`), () => swap(/match take /g, 'match '), () => swap(/\bfor (?=v\d+ in v)/g, 'for mut '), () => swap(/\belse ("[^"]*")/g, (_, w) => `else ${w} + ${w}`),
+  ];
+  for (let i = 0; i < 1 + r(2); i++) one(kinds)(); return head + text + tail;
+}
