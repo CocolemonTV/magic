@@ -1,0 +1,191 @@
+// What the checker hands to the C backend: a smaller tree, with a type on every expression.
+// Nothing in it can be wrong any more, so the backend never reports an error.
+use types
+
+pub struct Core {
+    types: types.Types
+    // The struct, enum, option, list and map types in use, each after the ones it holds by value.
+    order: List[types.Ty]
+    fns: List[Fn]
+    externs: List[Extern]
+    tests: List[Test]
+    main: Int?
+    uses_threads: Bool
+    files: List[Str]
+}
+
+// `file` is an index into Core.files.
+pub struct At {
+    file: Int
+    line: Int
+}
+
+pub struct Fn {
+    at: At
+    name: Str
+    // The first `params` locals are the parameters. `self` is a normal first one.
+    locals: List[Local]
+    params: Int
+    ret: types.Ty
+    err: types.Ty?
+    exprs: List[Expression]
+    body: List[Stmt]
+}
+
+pub struct Extern {
+    name: Str
+    params: List[types.Ty]
+    ret: types.Ty
+}
+
+pub struct Test {
+    name: Str
+    fn_id: Int
+}
+
+pub struct Local {
+    name: Str
+    type: types.Ty
+    mode: Mode
+    // Something moves out of it, maybe only on some paths, so it needs a live flag.
+    taken: Bool = false
+}
+
+// Own locals are freed when their scope ends, unless they were moved. The others point at somebody else's value.
+pub enum Mode {
+    Own
+    Read
+    Mut
+    View
+    ViewMut
+}
+
+// Numbers into Fn.locals and Fn.exprs.
+pub struct Var {
+    id: Int
+}
+
+pub struct Expr {
+    id: Int
+}
+
+pub struct Expression {
+    at: At
+    type: types.Ty
+    kind: ExprKind
+}
+
+pub enum ExprKind {
+    Int(digits: Str)
+    Float(value: Float)
+    Bool(value: Bool)
+    Str(value: Str)
+    None
+    Unit
+    // Places.
+    Local(var_id: Var)
+    Field(of: Expr, i: Int)
+    Index(of: Expr, at: Expr)
+    Slice(of: Expr, from: Expr, to: Expr)
+    // A call of a built-in that gives a view: trim, first, last, get.
+    View(of: Expr)
+    Copy(of: Expr)
+    Move(of: Expr)
+    Bin(op: Str, left: Expr, right: Expr)
+    Un(op: Str, of: Expr)
+    And(left: Expr, right: Expr)
+    Or(left: Expr, right: Expr)
+    Call(fn_id: Int, args: List[Arg])
+    CallPtr(of: Expr, args: List[Arg])
+    FnRef(fn_id: Int)
+    Extern(name: Str, args: List[Arg])
+    Built(name: Str, args: List[Arg], of: List[types.Ty])
+    Make(fields: List[Expr])
+    Variant(i: Int, fields: List[Expr])
+    Some(of: Expr)
+    List(items: List[Expr])
+    MapLit(items: List[Entry])
+    Try(of: Expr)
+    // No value when the body always leaves.
+    Else(of: Expr, err: Var?, body: List[Stmt], value: Expr?)
+    // Runs the body, which gives the variable a value on every path that ends. The result is that variable, moved out.
+    Do(body: List[Stmt], result: Var)
+    Text(parts: List[Part])
+    Conv(of: Expr, wrap: Bool)
+}
+
+pub struct Arg {
+    pass: types.Pass
+    value: Expr
+}
+
+pub struct Entry {
+    key: Expr
+    value: Expr
+}
+
+pub enum Part {
+    Text(value: Str)
+    Value(expr: Expr)
+}
+
+pub struct Stmt {
+    at: At
+    kind: StmtKind
+}
+
+pub enum StmtKind {
+    Let(result: Var, value: Expr)
+    // The value is worked out first, then the place. What was there is freed.
+    Set(place: Expr, value: Expr)
+    SetOp(op: Str, place: Expr, value: Expr)
+    Drop(value: Expr)
+    If(cond: Expr, yes: List[Stmt], no: List[Stmt])
+    // The binding is a view when `of` is a place, and owns its value when that is fresh.
+    IfLet(name: Var, of: Expr, yes: List[Stmt], no: List[Stmt])
+    While(cond: Expr, body: List[Stmt])
+    Block(body: List[Stmt])
+    Range(name: Var, from: Expr, to: Expr, closed: Bool, body: List[Stmt])
+    Each(index: Var?, name: Var, over: Expr, body: List[Stmt])
+    EachMap(key: Var, val: Var?, over: Expr, body: List[Stmt])
+    // Tried in order. The last arm always matches.
+    Switch(on: Expr, taking: Bool, arms: List[Arm])
+    Return(value: Expr?)
+    Fail(value: Expr)
+    Break
+    Continue
+    Trap(text: Expr)
+    Assert(cond: Expr, source: Str, sides: Sides?)
+    Together(parts: List[Task])
+}
+
+pub struct Sides {
+    left: Expr
+    right: Expr
+}
+
+pub struct Task {
+    name: Var?
+    call: Expr
+}
+
+pub struct Arm {
+    tests: List[Check]
+    binds: List[Bind]
+    body: List[Stmt]
+}
+
+pub enum Check {
+    Variant(i: Int)
+    None
+    Some
+    Lit(value: Expr)
+    Range(from: Expr, to: Expr, closed: Bool)
+    Any
+}
+
+// No field: the name stands for the whole value.
+pub struct Bind {
+    name: Var
+    field: Int?
+}

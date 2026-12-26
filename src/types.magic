@@ -1,0 +1,67 @@
+// Every type exists once, in a table. A Ty is its number there, so two types are the same exactly when their numbers are.
+pub struct Ty {
+    id: Int
+}
+
+pub enum Shape {
+    Unit
+    Never
+    Bool
+    Str
+    Num(name: Str, int: Bool, bits: Int, signed: Bool)
+    List(of: Ty)
+    Map(from: Ty, to: Ty)
+    Opt(of: Ty)
+    // What a failing call has before `try` or `else` unwraps it.
+    Res(ok: Ty, err: Ty)
+    Fn(params: List[ParamTy], ret: Ty, err: Ty?)
+    // `made` is an index into Types.structs or Types.enums.
+    Struct(made: Int)
+    Enum(made: Int)
+}
+
+pub enum Pass {
+    Read
+    Mut
+    Take
+}
+
+pub struct ParamTy {
+    pass: Pass
+    type: Ty
+}
+
+// Structs and enums start empty and get filled in later, because they can contain themselves.
+// `name` is what people see. The key they were made with tells apart two types with the same name.
+pub struct StructTy {
+    name: Str
+    fields: List[FieldTy] = []
+    drop: Int? = none
+    text: Int? = none
+}
+
+pub struct EnumTy {
+    name: Str
+    variants: List[VariantTy] = []
+    text: Int? = none
+}
+
+pub struct VariantTy {
+    name: Str
+    fields: List[FieldTy]
+}
+
+pub struct FieldTy {
+    name: Str
+    type: Ty
+    // On the heap, because the type contains itself through this field.
+    boxed: Bool
+}
+
+pub struct Types {
+    shapes: List[Shape] = []
+    structs: List[StructTy] = []
+    enums: List[EnumTy] = []
+    keys: List[Str] = []
+    by_key: Map[Str, Int] = [:]
+}
