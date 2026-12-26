@@ -13,7 +13,7 @@ if (process.argv.includes('--html')) {
   const order = [...ids].sort((a, b) => times(a, 'medianMs') - times(b, 'medianMs')), most = times(order.at(-1), 'medianMs');
   const lanes = order.map(l => `    <div class="lane${l === 'magic' ? ' me' : ''}" style="--w:${(times(l, 'medianMs') / most).toFixed(3)}"><span>${names[l]}</span><i>${all(l)}</i></div>`);
   const row = (head, cell) => `      <tr><th>${head}</th>${ids.map(l => `<td${l === 'magic' ? ' class="me"' : ''}>${cell(l)}</td>`).join('')}</tr>`;
-  console.log(`  <div class="race">\n${lanes.join('\n')}\n  </div>
+  console.log(`  <div class="race">\n    <p>Time next to C. Shorter is better.</p>\n${lanes.join('\n')}\n  </div>
   <details><summary>All ${programs.length} programs, in seconds</summary>
     <div class="scroll"><table>
       <thead><tr><th></th>${ids.map(l => `<th>${names[l]}</th>`).join('')}</tr></thead>

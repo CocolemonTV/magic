@@ -1,4 +1,31 @@
-# Magic front end
+# The compiler, in Magic
+
+`magic.magic` is the command. A program goes through these files in order:
+
+| | |
+| --- | --- |
+| `modules` | finds the files |
+| `parse`, `ast` | text to a tree |
+| `check*`, `types` | names, types, owners. After this nothing can be wrong with the program |
+| `core` | the smaller tree the checker hands over |
+| `emit*` | that tree to C |
+| `runtime` | `rt/magic.h` as text. `make.sh` writes it, don't edit it |
+
+`fmt` tidies up layout and `errors` prints mistakes. `parse_dump` and `core_dump` exist for the tests.
+
+```sh
+./make.sh                          # build bin/magic
+node tests/run.js --with bin/magic # every test program
+node --test tests/self/*.js        # does it agree with the first compiler, and can it build itself?
+```
+
+After a change that alters the C it writes, make a new seed and build twice:
+
+```sh
+MAGIC_HOME=. bin/magic c src/magic.magic > new.c && mv new.c seed/magic.c && ./make.sh
+```
+
+## The parser on its own
 
 Run these from the project root with Node 20 or newer and a C compiler.
 
